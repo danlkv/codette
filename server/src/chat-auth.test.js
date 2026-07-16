@@ -20,11 +20,12 @@ async function newHost() {
   return { key, jkt, host };
 }
 
-async function signChat(key, jkt, { aud, iss }) {
+async function signChat(key, jkt, { aud, iss, iat, exp }) {
+  const now = Math.floor(Date.now() / 1000);
   return new SignJWT({ username: USERNAME })
     .setProtectedHeader({ alg: 'ES256' })
     .setIssuer(iss ?? `host:${jkt}`).setAudience(aud)
-    .setIssuedAt().setExpirationTime('7d')
+    .setIssuedAt(iat ?? now).setExpirationTime(exp ?? (iat ?? now) + 7 * 86400)
     .sign(key);
 }
 
@@ -45,4 +46,26 @@ test('rejects chat-JWT with wrong iss', async () => {
   const { key, jkt, host } = await newHost();
   const jwt = await signChat(key, jkt, { aud: CHAT_AUD, iss: 'host:DIFFERENT' });
   assert.equal(await verifyChatJwt(jwt, host), null);
+});
+
+test('rejects expired chat-JWT', async () => {
+  const { key, jkt, host } = await newHost();
+  const now = Math.floor(Date.now() / 1000);
+  const jwt = await signChat(key, jkt, { aud: CHAT_AUD, iat: now - 120, exp: now - 60 });
+  assert.equal(await verifyChatJwt(jwt, host), null);
+});
+
+test('rejects chat-JWT with iat < host.minIat (revoked by host restart)', async () => {
+  const { key, jkt, host } = await newHost();
+  const now = Math.floor(Date.now() / 1000);
+  const jwt = await signChat(key, jkt, { aud: CHAT_AUD, iat: now - 60 });
+  assert.equal(await verifyChatJwt(jwt, { ...host, minIat: now }), null);
+});
+
+test('accepts chat-JWT with iat >= host.minIat', async () => {
+  const { key, jkt, host } = await newHost();
+  const now = Math.floor(Date.now() / 1000);
+  const jwt = await signChat(key, jkt, { aud: CHAT_AUD, iat: now });
+  const payload = await verifyChatJwt(jwt, { ...host, minIat: now - 60 });
+  assert.equal(payload.username, USERNAME);
 });

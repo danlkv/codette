@@ -92,18 +92,19 @@ function openKeyDB() {
   });
 }
 
-/** Store { encKey, nonceKey } pair for a username. */
-export async function storeEncKeys(username, encKey, nonceKey) {
+/** Store { encKey, nonceKey, authKey } for a username. */
+export async function storeEncKeys(username, encKey, nonceKey, authKey) {
   const db = await openKeyDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(IDB_STORE, 'readwrite');
-    tx.objectStore(IDB_STORE).put({ encKey, nonceKey }, username);
+    tx.objectStore(IDB_STORE).put({ encKey, nonceKey, authKey }, username);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
 }
 
-/** Load { encKey, nonceKey } for a username. Returns null if missing or v1 format. */
+/** Load { encKey, nonceKey, authKey? } for a username. Returns null if missing
+ *  or v1 format. `authKey` is absent in records stored before token refresh. */
 export async function loadEncKeys(username) {
   const db = await openKeyDB();
   return new Promise((resolve, reject) => {

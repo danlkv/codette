@@ -444,6 +444,7 @@ wss.on('connection', async (ws, req) => {
       if (ev?.type === 'host_pubkey') {
         wtrace('host', 'server', 'host_pubkey');
         host.pubkey = ev.pubkey;
+        host.minIat = ev.min_iat;  // chat JWTs with iat < min_iat are revoked (doc/auth.spec.md "Token revocation")
         host.pubkeyKey = importSPKI(ev.pubkey, 'ES256');
         host.pubkeyKey.catch(e => console.error(`[server] host pubkey import failed (${validated.username}):`, e.message));
         console.log(`[server] host pubkey registered: ${validated.username}`);

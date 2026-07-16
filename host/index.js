@@ -121,6 +121,7 @@ const encKeyReady = E2E_ENABLED
 
 // ── Pending auth challenges ───────────────────────────────────────────────────
 const pendingChallenges = new Map(); // nonce → { username, ts }
+const HOST_START_TS = Math.floor(Date.now() / 1000); // min_iat for chat-JWT revocation
 
 // ── Version ──────────────────────────────────────────────────────────────────
 const HOST_VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
@@ -753,8 +754,9 @@ async function connect() {
     if (NO_DIR_PRIVACY) w(`${A.yellow}[warn] --no-dir-privacy: file access unrestricted${A.reset}\n`);
     hr();
     log('info', 'host connected to server', { url: SERVER_URL });
-    // Register public key so server can verify client JWTs
-    ws.send(JSON.stringify({ type: 'host_pubkey', pubkey: HOST_PUB_KEY }));
+    // Register public key so server can verify client JWTs. min_iat revokes
+    // chat JWTs minted before this host started (doc/auth.spec.md "Token revocation").
+    ws.send(JSON.stringify({ type: 'host_pubkey', pubkey: HOST_PUB_KEY, min_iat: HOST_START_TS }));
     // Re-announce agent states in one batch so server map is correct after reconnect/restart
     const states = {};
     for (const [sessionId, session] of agents) {

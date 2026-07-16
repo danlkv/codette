@@ -19,6 +19,7 @@ export async function verifyChatJwt(token, host) {
       issuer:         `host:${host.jkt}`,
       requiredClaims: ['exp', 'iat'],
     });
+    if (host.minIat && payload.iat < host.minIat) return null;
     return payload;
   } catch {
     return null;

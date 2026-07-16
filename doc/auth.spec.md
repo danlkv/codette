@@ -138,6 +138,19 @@ The host holds a persistent EC P-256 keypair stored at `$DATA_DIR/host-key.pem` 
 
 The `auth_verify` response contains only `{ token }` — no capabilities field. The client derives keys immediately after login, before any further communication. The host derives keys at startup. Both sides encrypt unconditionally when keys exist.
 
+**Key persistence and token refresh.** All password-derived keys (encKey,
+nonceKey, authKey) persist as non-extractable CryptoKeys in one IndexedDB
+record per username; the password itself is never stored. On auth rejection
+(REST `401`, WS close `1008`) the client re-runs challenge/verify with the
+stored authKey — single-flight, no user interaction. Failure (missing key,
+host unreachable, password changed) drops to the login screen. Logout
+deletes the record.
+
+**Token revocation.** `host_pubkey` carries `min_iat` (host startup time);
+the server rejects chat JWTs with `iat < min_iat`. A host restart invalidates
+all outstanding JWTs: clients with the current password re-mint silently; a
+stale password fails refresh and drops to the login screen.
+
 All clients for the same username share the same password and thus derive the same `encKey`; the host encrypts once and the server broadcasts to all. Plaintext-only clients (no password) cannot connect to a host that encrypts — they would receive encrypted messages they cannot decrypt.
 
 `E2E=0` env var on the host skips key derivation entirely, equivalent to not having a password. For debugging only.

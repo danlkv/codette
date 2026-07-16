@@ -9,9 +9,10 @@
   import { getAccounts, saveAccounts, saveSettings, storeEncKeys, loadEncKeys, deleteEncKey } from './utils/storage.js';
   import { deriveKey, deriveNonceKey } from './utils/crypto.js';
   import { setE2EKeys, clearE2EKeys } from './utils/api.js';
+  import { configureAuthRefresh, clearAuthRefresh } from './utils/auth-refresh.js';
   import { wtrace } from './utils/trace.js';
 
-  // username → { encKey, nonceKey }. Restored from IndexedDB on page load.
+  // username → { encKey, nonceKey, authKey }. Restored from IndexedDB on page load.
   const encKeys = new Map();
   let encKeyVersion = $state(0); // bump to trigger reactivity when map mutates
   let keysLoaded = $state(false); // true once IndexedDB restore is done
@@ -98,9 +99,9 @@
           deriveKey(opts.password, resolvedUsername),
           deriveNonceKey(opts.password, resolvedUsername),
         ]);
-        encKeys.set(resolvedUsername, { encKey: key, nonceKey: nKey });
+        encKeys.set(resolvedUsername, { encKey: key, nonceKey: nKey, authKey: opts.authKey });
         encKeyVersion++;
-        await storeEncKeys(resolvedUsername, key, nKey);
+        await storeEncKeys(resolvedUsername, key, nKey, opts.authKey);
         wtrace('client', 'self', 'e2e_key_ready', null, { username: resolvedUsername });
       } catch (e) {
         console.error('[e2e] key derivation failed:', e);
@@ -133,12 +134,26 @@
     persist();
   }
 
-  // Sync e2e keys to api.js module whenever active account or keys change.
+  // Sync e2e keys + token refresh config whenever active account or keys change.
   $effect(() => {
     void encKeyVersion;
-    const keys = encKeys.get(accounts[activeIdx]?.username);
+    const username = accounts[activeIdx]?.username;
+    const keys = encKeys.get(username);
     if (keys) setE2EKeys(keys.encKey, keys.nonceKey);
     else clearE2EKeys();
+    if (username) {
+      configureAuthRefresh({
+        username,
+        getAuthKey: async () => encKeys.get(username)?.authKey ?? null,
+        onToken: (t) => {
+          const i = accounts.findIndex(a => a.username === username);
+          if (i >= 0) { accounts[i] = { ...accounts[i], token: t }; persist(); }
+        },
+        onAuthFailure: () => handleLogout(),
+      });
+    } else {
+      clearAuthRefresh();
+    }
   });
 
   // Apply per-account settings when active account changes

@@ -11,6 +11,7 @@
   import { createParser } from './parser.js';
   import { decide } from './commands.js';
   import { fetchHistory, deleteSession } from '../utils/api.js';
+  import { refreshToken } from '../utils/auth-refresh.js';
   import { getHistory, saveHistory, removeHistory, hasHistory, getSettings, saveSettings } from '../utils/storage.js';
   import { wtrace } from '../utils/trace.js';
   import { encrypt, decrypt } from '../utils/crypto.js';
@@ -321,7 +322,15 @@
         wsSend({ type: 'list_sessions' });
       }
     };
-    sock.onclose = () => { wsOk.set(false); if (!destroyed && ws === sock) setTimeout(connect, 3000); };
+    sock.onclose = (e) => {
+      wsOk.set(false);
+      if (destroyed || ws !== sock) return;
+      // 1008 = token rejected (expired or revoked): silently refresh, then
+      // reconnect with the new token. Refresh failure triggers onAuthFailure
+      // (login screen) via auth-refresh config — no retry loop.
+      if (e.code === 1008) refreshToken().then(() => connect()).catch(() => {});
+      else setTimeout(connect, 3000);
+    };
     ws.onerror = () => {};
     ws.onmessage = async ({ data }) => {
       if (destroyed) return;

@@ -65,6 +65,7 @@ close except `4001`, on which it exits.
 
 | type | key fields | notes |
 |------|-----------|-------|
+| `host_pubkey` | `pubkey`, `min_iat` | on connect; server verifies chat JWTs against `pubkey` and rejects those with `iat < min_iat` |
 | `log` | `level`, `msg`, `data?`, `ts` | server buffers last 500 |
 | `claude_line` | `sessionId`, `line` | every stdout line; server broadcasts to all WS clients |
 | `agent_event` | `sessionId`, `event` | state transition; server broadcasts and updates agent map |
@@ -97,7 +98,9 @@ close except `4001`, on which it exits.
 
 ### REST API
 
-JWT in `Authorization: Bearer <token>` header (obtained via challenge/verify flow).
+JWT in `Authorization: Bearer <token>` header (obtained via challenge/verify
+flow). On `401` the client silently refreshes the token and retries once; a
+second `401` forces re-login.
 
 | method | path | body / query | response | notes |
 |--------|------|------|----------|-------|
@@ -113,6 +116,9 @@ JWT in `Authorization: Bearer <token>` header (obtained via challenge/verify flo
 ### WebSocket `/ws?token=JWT`
 
 Push events and stateful commands only. No capability negotiation on connect — the client sends `list_sessions` as the first message (encrypted if keys exist).
+
+Close codes: `1008` — token rejected (invalid or expired); client refreshes
+the token and reconnects. Any other close — reconnect after 3 s, same token.
 
 **Server → Client (all broadcast)**
 

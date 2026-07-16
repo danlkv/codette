@@ -35,7 +35,7 @@
       if (verRes.ok) {
         const { token } = await verRes.json();
         wtrace('client', 'server', 'auth_verify_ok');
-        onLogin?.(token, { password, username });
+        onLogin?.(token, { password, username, authKey });
       } else error = 'Invalid credentials';
     } catch { error = 'Connection error'; }
     finally { loading = false; }
