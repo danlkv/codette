@@ -326,10 +326,14 @@
       wsOk.set(false);
       if (destroyed || ws !== sock) return;
       // 1008 = token rejected (expired or revoked): silently refresh, then
-      // reconnect with the new token. Refresh failure triggers onAuthFailure
-      // (login screen) via auth-refresh config — no retry loop.
-      if (e.code === 1008) refreshToken().then(() => connect()).catch(() => {});
-      else setTimeout(connect, 3000);
+      // reconnect with the new token. Credential failure triggers onAuthFailure
+      // (login screen) via auth-refresh config; transient refresh failure falls
+      // back to the 3 s retry loop like any other close (e.g. 4503 host down).
+      if (e.code === 1008) {
+        refreshToken().then(() => connect()).catch((err) => {
+          if (!err.credential && !destroyed && ws === sock) setTimeout(connect, 3000);
+        });
+      } else setTimeout(connect, 3000);
     };
     ws.onerror = () => {};
     ws.onmessage = async ({ data }) => {

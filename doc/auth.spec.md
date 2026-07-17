@@ -142,8 +142,9 @@ The `auth_verify` response contains only `{ token }` — no capabilities field. 
 nonceKey, authKey) persist as non-extractable CryptoKeys in one IndexedDB
 record per username; the password itself is never stored. On auth rejection
 (REST `401`, WS close `1008`) the client re-runs challenge/verify with the
-stored authKey — single-flight, no user interaction. Failure (missing key,
-host unreachable, password changed) drops to the login screen. Logout
+stored authKey — single-flight, no user interaction. Credential failure
+(missing key, rejected verify) drops to the login screen; transient failure
+(host not connected, network error) is retried, never logged out. Logout
 deletes the record.
 
 **Token revocation.** `host_pubkey` carries `min_iat` (host startup time);

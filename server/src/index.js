@@ -519,8 +519,11 @@ wss.on('connection', async (ws, req) => {
     // No cookie/query dependency.
     const token = url.searchParams.get('token');
     const claimedUsername = unsafeDecodeJwtUsername(token);
-    const host = claimedUsername ? hosts.get(claimedUsername) : null;
-    if (!claimedUsername || !host?.pubkeyKey) { ws.close(1008, 'Unauthorized'); return; }
+    if (!claimedUsername) { ws.close(1008, 'Unauthorized'); return; }
+    const host = hosts.get(claimedUsername);
+    // Host absence is availability, not auth — 4503 keeps clients from
+    // treating it as a rejected token (doc/protocol.spec.md close codes).
+    if (!host?.pubkeyKey) { ws.close(4503, 'Host not connected'); return; }
     const user = await verifyChatJwt(token, host);
     if (!user) { ws.close(1008, 'Unauthorized'); return; }
 

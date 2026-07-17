@@ -118,7 +118,8 @@ second `401` forces re-login.
 Push events and stateful commands only. No capability negotiation on connect — the client sends `list_sessions` as the first message (encrypted if keys exist).
 
 Close codes: `1008` — token rejected (invalid or expired); client refreshes
-the token and reconnects. Any other close — reconnect after 3 s, same token.
+the token and reconnects. `4503` — host not connected; not an auth failure.
+Any close except `1008` — reconnect after 3 s, same token.
 
 **Server → Client (all broadcast)**
 

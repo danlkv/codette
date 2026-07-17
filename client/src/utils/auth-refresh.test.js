@@ -35,6 +35,7 @@ before(async () => {
   server = createServer(async (req, res) => {
     if (req.method === 'POST' && req.url === '/api/auth/challenge') {
       state.challengeCalls++;
+      if (state.hostDown) return json(res, 503, { error: 'Host not connected' });
       const nonce = 'nonce-' + state.challengeCalls;
       state.nonces.add(nonce);
       return json(res, 200, { nonce });
@@ -108,6 +109,39 @@ test('concurrent refreshToken calls share one challenge/verify', async () => {
   const [a, b] = await Promise.all([refreshToken(), refreshToken()]);
   assert.equal(a, b);
   assert.equal(state.verifyCalls, 1);
+});
+
+// ── Transient vs credential failures ─────────────────────────────────────────
+// Per doc/auth.spec.md: transient failure (host not connected, network error)
+// is retried, never logged out — onAuthFailure fires only for credential
+// failures.
+
+test('refreshToken on challenge 503 rejects without auth failure', async () => {
+  await configure();
+  state.hostDown = true;
+  await assert.rejects(refreshToken());
+  assert.equal(state.failures, 0);
+});
+
+test('refreshToken on network error rejects without auth failure', async () => {
+  await configure();
+  configureAuthRefresh({
+    base: 'http://127.0.0.1:1', // nothing listening
+    username: USERNAME,
+    getAuthKey: async () => await deriveAuthKey(PASSWORD, USERNAME),
+    onToken: t => state.tokens.push(t),
+    onAuthFailure: () => state.failures++,
+  });
+  await assert.rejects(refreshToken());
+  assert.equal(state.failures, 0);
+});
+
+test('authFetch with host down returns the 401 without auth failure', async () => {
+  await configure();
+  state.hostDown = true;
+  const res = await authFetch(`${base}/protected`, {}, 'stale');
+  assert.equal(res.status, 401);
+  assert.equal(state.failures, 0);
 });
 
 // ── authFetch ─────────────────────────────────────────────────────────────────
