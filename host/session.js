@@ -164,7 +164,7 @@ export function createSdkSession({ cwd, permissionMode, resume, allowedTools, sy
       for await (const msg of q) {
         const line = JSON.stringify(msg);
 
-        if (msg.type === 'system' && msg.session_id) {
+        if (msg.type === 'system' && msg.subtype === 'init' && msg.session_id) {
           session.sessionId = msg.session_id;
           session.onInit?.(msg.session_id, msg);
         }

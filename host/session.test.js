@@ -40,6 +40,22 @@ test('session.setModel delegates to the live query', async () => {
 });
 
 
+test('onInit fires only for system.init, not other system subtypes', async () => {
+  const fn = () => ({
+    async *[Symbol.asyncIterator]() {
+      yield { type: 'system', subtype: 'init', session_id: 'a' };
+      yield { type: 'system', subtype: 'status', session_id: 'a' };
+      yield { type: 'system', subtype: 'api_retry', session_id: 'a' };
+    },
+    interrupt() {},
+  });
+  const session = createSdkSession({ queryFn: fn });
+  const inits = [];
+  session.onInit = (id) => inits.push(id);
+  await new Promise(r => { session.onState = (s) => { if (s === 'stopped') r(); }; });
+  assert.deepEqual(inits, ['a']);
+});
+
 test('fetchSupportedModels uses a throwaway query and aborts it', async () => {
   const models = [{ value: 'claude-fable-5[1m]', displayName: 'Fable' }];
   let aborted = false;
