@@ -27,7 +27,7 @@ Key arg extracted per tool:
 
 ### Interactive tool blocks
 Certain tools render as interactive blocks instead of the standard tool row:
-- **AskUserQuestion** → `QuestionBlock`: clickable option buttons, "Other" free text input. Single-select single-question responds immediately on click. Multi-question shows "Submit answers" button.
+- **AskUserQuestion** → `QuestionBlock`: clickable option buttons, "Other" free text input. A single single-select question responds on first answer (option click or Other send). Any other shape (multi-question, multiSelect) records answers — a sent Other text collapses into a selected row — and submits via a "Submit answers" button, enabled once every question is answered.
 - **ExitPlanMode** → `PlanBlock`: shows allowed tools/prompts from the plan, "view plan" button to open the `.md` plan file in the file viewer, Approve/Reject buttons (reject accepts optional feedback).
 - **Other tools** (when `--permission-mode default`) → `PermissionBlock`: tool name + collapsible input detail, Allow/Deny buttons.
 

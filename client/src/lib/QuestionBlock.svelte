@@ -2,37 +2,36 @@
 <!-- Copyright 2026 Danylo Lykov -->
 
 <script>
+  import { shouldAutoRespond, needsSubmitRow, allAnswered } from './question-policy.js';
+
   let { msg, onRespond = null } = $props();
   const interactive = $derived(!!onRespond && !msg.resolved);
   let answers = $state(msg.answers ? { ...msg.answers } : {});
   let otherText = $state({});
   let showOther = $state({});
 
+  function respond() {
+    onRespond(msg.toolUseId, true, { updatedInput: { answers: { ...answers } } });
+  }
+
   function select(q, label) {
     answers[q.question] = label;
     if (!msg.toolUseId) return; // non-interactive history
-    // For single-select single-question, respond immediately
-    const qs = msg.questions ?? msg.input?.questions ?? [];
-    if (qs.length === 1 && !q.multiSelect) {
-      onRespond(msg.toolUseId, true, { updatedInput: { answers: { ...answers } } });
-    }
+    if (shouldAutoRespond(questions, q)) respond();
   }
 
   function submitOther(q) {
     const text = otherText[q.question]?.trim();
     if (!text) return;
     answers[q.question] = text;
-    const qs = msg.questions ?? msg.input?.questions ?? [];
-    if (qs.length === 1) {
-      onRespond(msg.toolUseId, true, { updatedInput: { answers: { ...answers } } });
-    }
-  }
-
-  function submitAll() {
-    onRespond(msg.toolUseId, true, { updatedInput: { answers: { ...answers } } });
+    showOther[q.question] = false; // collapse input into the selected row
+    if (!msg.toolUseId) return;
+    if (shouldAutoRespond(questions, q)) respond();
   }
 
   const questions = $derived(msg.questions ?? msg.input?.questions ?? []);
+  const isCustomAnswer = (q) =>
+    answers[q.question] && !q.options?.some(o => o.label === answers[q.question]);
 </script>
 
 <div class="qblock" class:resolved={msg.resolved}>
@@ -75,6 +74,11 @@
                   onkeydown={(e) => e.key === 'Enter' && submitOther(q)} />
                 <button class="send-other" onclick={() => submitOther(q)}>Send</button>
               </div>
+            {:else if isCustomAnswer(q)}
+              <button class="opt other clickable selected"
+                onclick={() => { otherText[q.question] = answers[q.question]; showOther[q.question] = true; }}>
+                <span class="opt-label">{answers[q.question]}</span><span class="opt-desc">your answer</span>
+              </button>
             {:else}
               <button class="opt other clickable" onclick={() => showOther[q.question] = true}>
                 <span class="opt-label">Other...</span><span class="opt-desc">free text</span>
@@ -87,10 +91,10 @@
       {/if}
     </div>
   {/each}
-  {#if interactive && questions.length > 1}
+  {#if interactive && needsSubmitRow(questions)}
     <div class="submit-row">
-      <button class="btn-submit" onclick={submitAll}
-        disabled={Object.keys(answers).length < questions.length}>Submit answers</button>
+      <button class="btn-submit" onclick={respond}
+        disabled={!allAnswered(questions, answers)}>Submit answers</button>
     </div>
   {/if}
 </div>
