@@ -56,11 +56,14 @@ claude --dangerously-skip-permissions \
 
 
 
-One persistent connection. Close codes: `1008` — authentication rejection
-(invalid proof, username mismatch); `4001` — superseded by a newer connection
-presenting a valid proof for the same key. The host bounds each connection
-attempt at 20 s and reconnects with exponential backoff from 3 s to 30 s after
-any failure except `4001`, on which it exits.
+One persistent connection. The server authenticates the handshake proof
+during the HTTP upgrade, before accepting the socket: rejection is HTTP `401`
+(invalid proof, username mismatch), so no frame the host sends on open can
+arrive before the server is listening. Close codes after acceptance: `1008` —
+a different key is already connected for the username; `4001` — superseded by
+a newer connection presenting a valid proof for the same key. The host bounds
+each connection attempt at 20 s and reconnects with exponential backoff from
+3 s to 30 s after any failure except `4001`, on which it exits.
 
 The host sends a plaintext transport-local `connection_ping {id}` every 15 s;
 the server replies with the matching `connection_pong {id}`. These control

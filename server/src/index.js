@@ -386,37 +386,52 @@ app.get(/.*/, (_req, res) => res.sendFile(path.join(clientDist, 'index.html')));
 
 // ── WebSocket server ──────────────────────────────────────────────────────────
 const server = createServer(app);
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({ noServer: true });
 
-wss.on('connection', async (ws, req) => {
+// /host auth runs BEFORE the socket is accepted: the 101 is sent only after
+// the proof verifies, so the host's first frames (sent on its `open`) can
+// never arrive before the connection handler's listener is attached.
+server.on('upgrade', async (req, socket, head) => {
+  socket.on('error', () => {});
+  const reject = (status, label) => {
+    if (socket.writable) socket.end(`HTTP/1.1 ${status} ${label}\r\nConnection: close\r\n\r\n`);
+    else socket.destroy();
+  };
   const url = new URL(req.url, 'http://localhost');
 
-  // ── Host connection ────────────────────────────────────────────────────────
+  if (url.pathname === '/ws') {
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+    return;
+  }
+  if (url.pathname !== '/host') {
+    reject(404, 'Not Found');
+    return;
+  }
+
+  const validated = await verifyHandshakeProof({
+    proofJwt:      url.searchParams.get('proof'),
+    lookupByPubkey,
+    expectedAud:   SERVER_ISSUER + '/host',
+    jtiCache:      wsJtiCache,
+  });
+  if (socket.destroyed) return;
+  const clientUsername = url.searchParams.get('clientUsername');
+  if (!validated || clientUsername !== validated.username) {
+    console.log('[server] host WS rejected: '
+      + (validated ? 'clientUsername missing or mismatched' : 'handshake proof failed verification'));
+    reject(401, 'Unauthorized');
+    return;
+  }
+  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req, validated));
+});
+
+wss.on('connection', async (ws, req, validated) => {
+  const url = new URL(req.url, 'http://localhost');
+
+  // ── Host connection ───────────────────────────────────────────────────────
+  // Authenticated at upgrade time; everything up to the message listener is
+  // synchronous, so no frame can arrive unhandled.
   if (url.pathname === '/host') {
-    const proof = url.searchParams.get('proof');
-    const clientUsername = url.searchParams.get('clientUsername');
-
-    // Validate via host-enrollment handshake proof
-    const validated = await verifyHandshakeProof({
-      proofJwt:      proof,
-      lookupByPubkey,
-      expectedAud:   SERVER_ISSUER + '/host',
-      jtiCache:      wsJtiCache,
-    });
-
-    if (!validated) {
-      console.log('[server] host WS rejected: handshake proof failed verification');
-      ws.close(1008, 'Unauthorized');
-      return;
-    }
-    if (!clientUsername) {
-      ws.close(1008, 'clientUsername required');
-      return;
-    }
-    if (clientUsername !== validated.username) {
-      ws.close(1008, 'clientUsername mismatch');
-      return;
-    }
     // Takeover: a fresh valid proof signed by the SAME key proves this is the
     // same host (reconnect after network drop, ghost connection, restart).
     // Evict the old connection with a code the host recognizes as "do not

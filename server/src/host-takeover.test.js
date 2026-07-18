@@ -145,18 +145,24 @@ test('second same-key connection evicts the first with close 4001', async () => 
   ws2.close();
 });
 
-test('authenticated host connection gets an acknowledged heartbeat', async () => {
+test('a frame sent immediately on open is not lost', async () => {
+  // Regression: auth completes before the socket is accepted, so the host's
+  // first frame can never arrive before the server's listener is attached.
   const ws = await connectHost();
   const response = nextMessage(ws);
-  const ping = JSON.stringify({ type: WS_CONNECTION_PING, id: 'ping-1' });
-  const retry = setInterval(() => ws.send(ping), 10);
-  ws.send(ping);
-  try {
-    assert.deepEqual(await response, { type: WS_CONNECTION_PONG, id: 'ping-1' });
-  } finally {
-    clearInterval(retry);
-  }
+  ws.send(JSON.stringify({ type: WS_CONNECTION_PING, id: 'ping-1' }));
+  assert.deepEqual(await response, { type: WS_CONNECTION_PONG, id: 'ping-1' });
   ws.close();
+});
+
+test('invalid proof is rejected at the upgrade with HTTP 401', async () => {
+  const ws = new WebSocket(
+    `ws://localhost:${PORT}/host?proof=garbage&clientUsername=${USERNAME}`);
+  const outcome = await new Promise((resolve) => {
+    ws.once('open', () => resolve('open'));
+    ws.once('error', (e) => resolve(e.message));
+  });
+  assert.equal(outcome, 'Unexpected server response: 401');
 });
 
 // ── Host-process behavior ─────────────────────────────────────────────────────
