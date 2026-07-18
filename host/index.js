@@ -5,7 +5,6 @@
 import { execSync, execFileSync } from 'child_process';
 import { createSpawnSession, createSdkSession, fetchSupportedModels } from './session.js';
 import { randomBytes } from 'crypto';
-import { WebSocket } from 'ws';
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync, unlinkSync, existsSync } from 'fs';
 import { homedir } from 'os';
 import { join, resolve, relative, isAbsolute } from 'path';
@@ -14,8 +13,9 @@ import { ClaudeRenderer, toolSummary } from './renderer.js';
 import { RpcServer } from './rpc.js';
 import { makeInlineFilePrompt, HTML_RENDER_PROMPT } from '../shared/prompts.js';
 import { hmacVerify, deriveKey, deriveNonceKey, deriveAuthKey, encrypt, encryptDet, decrypt } from '../shared/crypto.js';
-import { APP_NAME, WS_CLOSE_TAKEN_OVER } from '../shared/constants.js';
+import { APP_NAME } from '../shared/constants.js';
 import { signHandshakeProof, loadOrGenerateKeyMaterial } from './auth.js';
+import { HostServerTransport } from './server-transport.js';
 
 // ── Config loading ──────────────────────────────────────────────────────────
 // Precedence: CLI flags > env vars > credentials.json > defaults
@@ -320,8 +320,10 @@ function stripThinking(lines) {
 // ── Outbound WS wrapper ───────────────────────────────────────────────────────
 // Per-field encryption: `type` stays plaintext for server routing; all other
 // fields are encrypted into {nonce, ciphertext}. `log` is always plaintext.
+let serverTransport;
+
 async function hostSend(obj) {
-  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  if (!serverTransport?.isOpen()) return;
   if (obj.type !== 'log') {
     trace({ ts: Date.now(), src: 'host', dst: 'server', type: obj.type, e2e: !!encKey });
   }
@@ -329,14 +331,14 @@ async function hostSend(obj) {
     try {
       const { type, ...rest } = obj;
       const { nonce, ciphertext } = await encrypt(encKey, JSON.stringify(rest));
-      ws.send(JSON.stringify({ type, nonce, ciphertext }));
+      serverTransport.send(JSON.stringify({ type, nonce, ciphertext }));
       return;
     } catch (e) {
       process.stderr.write('e2e encrypt failed: ' + e.message + '\n');
       return;
     }
   }
-  ws.send(JSON.stringify(obj));
+  serverTransport.send(JSON.stringify(obj));
 }
 
 // Model list from the SDK (supportedModels()), fetched eagerly at startup
@@ -484,10 +486,10 @@ function startSession(extraArgs = [], sessionIdHint = null, overrideCwd = null, 
 
     // Forward stripped line to server
     const strippedLine = stripThinking([line])[0];
-    if (ws?.readyState === WebSocket.OPEN) {
+    if (serverTransport?.isOpen()) {
       hostSend({ type: 'claude_line', sessionId: session.sessionId, line: strippedLine });
     } else {
-      log('warn', 'ws not open, dropping claude line');
+      log('warn', 'server transport not open, dropping claude line');
     }
   };
 
@@ -703,7 +705,6 @@ rpc.register('auth_verify', async (msg) => {
 });
 
 // ── Server connection ─────────────────────────────────────────────────────────
-let ws;
 
 // One-shot version check against the server's served host package. Silent on
 // any failure (network, JSON, missing field) — never blocks startup.
@@ -722,52 +723,48 @@ async function checkUpdate() {
   } catch {}
 }
 
-async function connect() {
+async function createServerUrl({ signal }) {
   const serverHttp = SERVER_URL.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:');
   // Read server's clock from its HTTP Date header so a skewed local clock
   // doesn't make the handshake proof's iat/exp wrong from the server's view.
   let iatSec = null;
   try {
-    const r = await fetch(serverHttp + '/', { method: 'HEAD' });
+    const r = await fetch(serverHttp + '/', { method: 'HEAD', signal });
     const d = r.headers.get('date');
     if (d) iatSec = Math.floor(new Date(d).getTime() / 1000);
-  } catch {}
-  let proof;
-  try {
-    proof = await signHandshakeProof({
-      keyFilePath: HOST_KEY_PATH,
-      aud:         serverHttp + '/host',
-      iatSec,
-    });
-  } catch (e) {
-    log('error', 'failed to sign handshake proof', { err: e.message });
-    setTimeout(connect, 3000);
-    return;
+  } catch (error) {
+    if (signal.aborted) throw error;
   }
-  ws = new WebSocket(`${SERVER_URL}/host?proof=${encodeURIComponent(proof)}&clientUsername=${encodeURIComponent(CLIENT_USERNAME)}`);
-
-  ws.on('open', () => {
-    hr();
-    w(`${A.bold}${A.cyan}Claude Web Host${A.reset} ${A.dim}v${HOST_VERSION}${A.reset}  ${A.gray}${SERVER_URL}${A.reset}\n`);
-    w(`${A.dim}Serving clients as: ${A.reset}${A.bold}${CLIENT_USERNAME}${A.reset}\n`);
-    if (_passwordFromCreds) w(`${A.dim}credentials: ${A.reset}${CREDS_PATH}\n`);
-    if (NO_DIR_PRIVACY) w(`${A.yellow}[warn] --no-dir-privacy: file access unrestricted${A.reset}\n`);
-    hr();
-    log('info', 'host connected to server', { url: SERVER_URL });
-    // Register public key so server can verify client JWTs. min_iat revokes
-    // chat JWTs minted before this host started (doc/auth.spec.md "Token revocation").
-    ws.send(JSON.stringify({ type: 'host_pubkey', pubkey: HOST_PUB_KEY, min_iat: HOST_START_TS }));
-    // Re-announce agent states in one batch so server map is correct after reconnect/restart
-    const states = {};
-    for (const [sessionId, session] of agents) {
-      if (sessionId) states[sessionId] = session.streaming ? 'streaming' : 'idle';
-    }
-    if (Object.keys(states).length > 0) hostSend({ type: 'agent_event', states });
-    checkUpdate();
-    ensureModelList();
+  const proof = await signHandshakeProof({
+    keyFilePath: HOST_KEY_PATH,
+    aud:         serverHttp + '/host',
+    iatSec,
   });
+  return `${SERVER_URL}/host?proof=${encodeURIComponent(proof)}&clientUsername=${encodeURIComponent(CLIENT_USERNAME)}`;
+}
 
-  ws.on('message', async (data) => {
+function handleServerOpen() {
+  hr();
+  w(`${A.bold}${A.cyan}Claude Web Host${A.reset} ${A.dim}v${HOST_VERSION}${A.reset}  ${A.gray}${SERVER_URL}${A.reset}\n`);
+  w(`${A.dim}Serving clients as: ${A.reset}${A.bold}${CLIENT_USERNAME}${A.reset}\n`);
+  if (_passwordFromCreds) w(`${A.dim}credentials: ${A.reset}${CREDS_PATH}\n`);
+  if (NO_DIR_PRIVACY) w(`${A.yellow}[warn] --no-dir-privacy: file access unrestricted${A.reset}\n`);
+  hr();
+  log('info', 'host connected to server', { url: SERVER_URL });
+  // Register public key so server can verify client JWTs. min_iat revokes
+  // chat JWTs minted before this host started (doc/auth.spec.md "Token revocation").
+  serverTransport.send(JSON.stringify({ type: 'host_pubkey', pubkey: HOST_PUB_KEY, min_iat: HOST_START_TS }));
+  // Re-announce agent states in one batch so server map is correct after reconnect/restart
+  const states = {};
+  for (const [sessionId, session] of agents) {
+    if (sessionId) states[sessionId] = session.streaming ? 'streaming' : 'idle';
+  }
+  if (Object.keys(states).length > 0) hostSend({ type: 'agent_event', states });
+  checkUpdate();
+  ensureModelList();
+}
+
+async function handleServerMessage(data) {
     const raw = data.toString();
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
@@ -795,9 +792,9 @@ async function connect() {
     }
 
     try {
-      if (await rpc.handle(ws, msg)) return;
+      if (await rpc.handle(serverTransport, msg)) return;
     } catch (e) {
-      log('error', 'rpc.handle threw (ws.send failed?)', { type: msg.type, err: e.message });
+      log('error', 'rpc.handle threw (transport send failed?)', { type: msg.type, err: e.message });
       return;
     }
 
@@ -945,25 +942,24 @@ async function connect() {
       }
       return;
     }
-  });
-
-  ws.on('close', (code, reason) => {
-    if (code === WS_CLOSE_TAKEN_OVER) {
-      log('error', 'this host was taken over by another host connection using the same key (another codette instance?) — exiting');
-      process.exit(1);
-    }
-    const r = reason?.toString();
-    log('warn', `disconnected from server (${code}${r ? `: ${r}` : ''}), reconnecting…`);
-    setTimeout(() => connect().catch(e => log('error', 'reconnect failed', { err: e.message })), 3000);
-  });
-
-  ws.on('error', (e) => log('error', `ws error: ${e.message}`));
 }
 
-connect().catch(e => { log('error', 'connect failed', { err: e.message }); process.exit(1); });
+serverTransport = new HostServerTransport({
+  createUrl: createServerUrl,
+  onOpen: handleServerOpen,
+  onMessage: handleServerMessage,
+  onTakenOver: () => {
+    log('error', 'this host was taken over by another host connection using the same key (another codette instance?) — exiting');
+    process.exit(1);
+  },
+  log,
+});
+
+serverTransport.start();
 
 // ── Graceful shutdown ─────────────────────────────────────────────────────────
 function shutdown() {
+  serverTransport.stop();
   for (const [, session] of agents) session.stop();
   process.exit(0);
 }

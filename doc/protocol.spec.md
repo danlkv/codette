@@ -58,13 +58,21 @@ claude --dangerously-skip-permissions \
 
 One persistent connection. Close codes: `1008` — authentication rejection
 (invalid proof, username mismatch); `4001` — superseded by a newer connection
-presenting a valid proof for the same key. Host reconnects after 3 s on any
-close except `4001`, on which it exits.
+presenting a valid proof for the same key. The host bounds each connection
+attempt at 20 s and reconnects with exponential backoff from 3 s to 30 s after
+any failure except `4001`, on which it exits.
+
+The host sends a plaintext transport-local `connection_ping {id}` every 15 s;
+the server replies with the matching `connection_pong {id}`. These control
+frames are consumed before RPC, E2E decryption, or application routing and are
+never broadcast to clients. If no matching acknowledgement arrives for 45 s,
+the host terminates the possibly half-open socket and reconnects.
 
 ### Host → Server
 
 | type | key fields | notes |
 |------|-----------|-------|
+| `connection_ping` | `id` | plaintext transport heartbeat; consumed by the server and never broadcast |
 | `host_pubkey` | `pubkey`, `min_iat` | on connect; server verifies chat JWTs against `pubkey` and rejects those with `iat < min_iat` |
 | `log` | `level`, `msg`, `data?`, `ts` | server buffers last 500 |
 | `claude_line` | `sessionId`, `line` | every stdout line; server broadcasts to all WS clients |
@@ -86,6 +94,7 @@ close except `4001`, on which it exits.
 
 | type | key fields | notes |
 |------|-----------|-------|
+| `connection_pong` | `id` | plaintext acknowledgement of `connection_ping`; consumed by the host transport |
 | `list_sessions` | — | on host connect; response populates server's session cache |
 | `delete_session` | `sessionId`, `nonce?`, `ciphertext?` | delete `.jsonl` file; host sends updated `session_list`. Under e2e the request carries an encrypted empty `{}` body — host rejects plaintext when `encKey` is derived |
 | `agent_ctl` | `sessionId`, `event`, event-specific fields | `stop`: kill process · `interrupt`: SIGUSR1 · `set_model {model}`: apply to the live agent via the SDK, or on the auto-resume triggered by the session's next message. Unknown events are ignored |

@@ -20,7 +20,12 @@ import { fileURLToPath } from 'node:url';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { SignJWT, importPKCS8, calculateJwkThumbprint, exportJWK } from 'jose';
 import { WebSocket } from 'ws';
-import { WS_CLOSE_TAKEN_OVER, WS_TAKEN_OVER_REASON } from '../../shared/constants.js';
+import {
+  WS_CLOSE_TAKEN_OVER,
+  WS_CONNECTION_PING,
+  WS_CONNECTION_PONG,
+  WS_TAKEN_OVER_REASON,
+} from '../../shared/constants.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = 3200 + Math.floor(Math.random() * 500);
@@ -67,6 +72,16 @@ function nextClose(ws, timeoutMs = 5000) {
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve({ code: 'TIMEOUT', reason: 'no close event' }), timeoutMs);
     ws.once('close', (code, reason) => { clearTimeout(timer); resolve({ code, reason: reason.toString() }); });
+  });
+}
+
+function nextMessage(ws, timeoutMs = 5000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('no message received')), timeoutMs);
+    ws.once('message', data => {
+      clearTimeout(timer);
+      resolve(JSON.parse(data.toString()));
+    });
   });
 }
 
@@ -128,6 +143,20 @@ test('second same-key connection evicts the first with close 4001', async () => 
   assert.equal(ws2.readyState, WebSocket.OPEN, `ws2 closed: ${JSON.stringify(ws2Close)}`);
 
   ws2.close();
+});
+
+test('authenticated host connection gets an acknowledged heartbeat', async () => {
+  const ws = await connectHost();
+  const response = nextMessage(ws);
+  const ping = JSON.stringify({ type: WS_CONNECTION_PING, id: 'ping-1' });
+  const retry = setInterval(() => ws.send(ping), 10);
+  ws.send(ping);
+  try {
+    assert.deepEqual(await response, { type: WS_CONNECTION_PONG, id: 'ping-1' });
+  } finally {
+    clearInterval(retry);
+  }
+  ws.close();
 });
 
 // ── Host-process behavior ─────────────────────────────────────────────────────

@@ -12,7 +12,12 @@ import { execFileSync } from 'child_process';
 import cookieParser from 'cookie-parser';
 import { RpcClient } from './rpc.js';
 import { unpackParam } from '../../shared/crypto.js';
-import { WS_CLOSE_TAKEN_OVER, WS_TAKEN_OVER_REASON } from '../../shared/constants.js';
+import {
+  WS_CLOSE_TAKEN_OVER,
+  WS_CONNECTION_PING,
+  WS_CONNECTION_PONG,
+  WS_TAKEN_OVER_REASON,
+} from '../../shared/constants.js';
 import { mountHostEnrollmentRoutes, pendingStore } from './host-enrollment/register.js';
 import { makeVerifyIdToken, mountConsentRoute, loadProviders, exchangeCode } from './user-auth/index.js';
 import { renderError } from './util/render.js';
@@ -438,6 +443,11 @@ wss.on('connection', async (ws, req) => {
     ws.on('message', (data) => {
       let ev;
       try { ev = JSON.parse(data.toString()); } catch {}
+
+      if (ev?.type === WS_CONNECTION_PING) {
+        ws.send(JSON.stringify({ type: WS_CONNECTION_PONG, id: ev.id }));
+        return;
+      }
 
       if (host.rpc.handle(ev)) return;
 
