@@ -129,9 +129,7 @@ Methods:
   - `dry_run` — the command had `--dry-run`.
 - Unknown stays unknown: keep the expression, never guess a path or branch. No findings
   does not mean nothing was touched.
-- Each filter has a *contract*: a document with its intent, rules, limits, and required
-  tests. Tests are generated from the rule's dimensions (e.g. directory form × scope ×
-  home), not written one per bug.
+- Tests: see Testing strategy.
 
 #### Shell parsing
 
