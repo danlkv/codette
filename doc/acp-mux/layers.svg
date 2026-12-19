@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="768" viewBox="0 0 880 768" role="img" aria-labelledby="title desc">
+  <title id="title">Two Codette clients share a host and one Claude ACP adapter</title>
+  <desc id="desc">Each device uses an ACP connection over an encrypted channel. The relay routes these channels to one host multiplexer. Separate HTTP requests reach workspace handlers. The multiplexer owns one stdio connection to Claude.</desc>
+  <style>
+    text { font: 16px system-ui, sans-serif; fill: #203442; text-anchor: middle }
+    .title { font-size: 19px; font-weight: 650 }
+    .note { font-size: 14px; fill: #475e6d }
+    .tag { font: bold 13px system-ui, sans-serif; letter-spacing: 1.3px; fill: #496273 }
+    .device { fill: #fff; stroke: #afc0cb }
+    .acp { fill: #e6f2ff; stroke: #76a8df }
+    .files { fill: #e1f6ed; stroke: #6eb098 }
+    .agent { fill: #fff1dc; stroke: #d8a467 }
+    .link { stroke-width: 2; fill: none; stroke-linejoin: round; stroke-linecap: round }
+    .blue { stroke: #226cb2 }
+    .green { stroke: #208163; stroke-dasharray: 6 5 }
+    .gold { stroke: #ab6317 }
+  </style>
+  <defs>
+    <g id="client">
+      <rect class="device" width="392" height="142" rx="14"/>
+      <text x="196" y="70" class="note">Headless Codette client</text>
+      <rect class="acp" x="16" y="86" width="172" height="40" rx="7"/>
+      <text x="102" y="112">ACP client</text>
+      <rect class="files" x="204" y="86" width="172" height="40" rx="7"/>
+      <text x="290" y="112">Workspace API</text>
+    </g>
+    <g id="arrows" class="link">
+      <path d="M-5 6L0 0 5 6M0 0V69M-5 63L0 69 5 63"/>
+    </g>
+  </defs>
+  <rect width="880" height="768" rx="16" fill="#f7f9fb"/>
+  <use href="#client" x="30" y="22"/>
+  <use href="#client" x="458" y="22"/>
+  <g class="link" stroke="#36556d">
+    <path d="M108 41h34v21h-34zM103 66h44M114 47h22m-22 6h12"/>
+    <rect x="547" y="37" width="17" height="30" rx="3"/>
+    <path d="M552 42h7m-6 20h5"/>
+  </g>
+  <text class="title" x="245" y="59">Laptop · CLI</text>
+  <text class="title" x="686" y="59">Phone · Svelte UI</text>
+  <g class="blue"><use href="#arrows" x="132" y="154"/><use href="#arrows" x="560" y="154"/></g>
+  <g class="green"><use href="#arrows" x="320" y="154"/><use href="#arrows" x="748" y="154"/></g>
+  <text x="196" y="197" class="note">WS · A</text>
+  <text x="366" y="197" class="note">HTTP</text>
+  <text x="624" y="197" class="note">WS · B</text>
+  <text x="794" y="197" class="note">HTTP</text>
+  <rect x="30" y="230" width="820" height="71" rx="12" fill="#e8eef3" stroke="#b8c7d2"/>
+  <text class="title" x="440" y="258">Codette relay</text>
+  <text class="note" x="440" y="282">Authenticates devices · routes opaque channels · forwards HTTP requests</text>
+  <rect x="30" y="364" width="820" height="240" rx="14" fill="#edf2f6" stroke="#9eb3c1"/>
+  <text class="tag" x="122" y="391">CODETTE HOST</text>
+  <path class="link blue" d="M132 301v27h65v77m-5-6 5 6 5-6M560 301v27h-92v77m-5-6 5 6 5-6"/>
+  <path class="link green" d="M320 301v43h139m18 0h271v61m-5-6 5 6 5-6M748 301v43"/>
+  <circle cx="748" cy="344" r="4" fill="#208163"/>
+  <rect class="acp" x="52" y="411" width="548" height="170" rx="10"/>
+  <rect class="device" x="78" y="425" width="238" height="33" rx="6"/>
+  <rect class="device" x="349" y="425" width="238" height="33" rx="6"/>
+  <text x="197" y="447">Channel A</text>
+  <text x="468" y="447">Channel B</text>
+  <path d="M197 458v15h271v-15m-142 15v12" class="link blue"/>
+  <text x="326" y="507" class="title">Shared ACP multiplexer</text>
+  <text x="326" y="533" class="note">IDs · subscriptions · pending decisions · replay</text>
+  <text x="326" y="561">One host-owned ACP connection</text>
+  <rect class="files" x="620" y="411" width="208" height="170" rx="10"/>
+  <text x="724" y="458" class="title">Workspace</text>
+  <text x="724" y="490">Files and directories</text>
+  <text x="724" y="515">Git operations</text>
+  <text x="724" y="553" class="note">Host RPC handlers</text>
+  <use href="#arrows" x="326" y="587" class="gold"/>
+  <text x="446" y="637" class="note">ACP · JSON-RPC over stdio</text>
+  <rect class="agent" x="52" y="663" width="548" height="82" rx="12"/>
+  <text class="title" x="326" y="696">Claude ACP adapter</text>
+  <text class="note" x="326" y="723">claude-agent-acp · Claude Agent SDK</text>
+  <text x="724" y="695" class="note">No relay or HTTP</text>
+  <text x="724" y="717" class="note">in mux tests</text>
+</svg>

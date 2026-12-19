@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Codette · ACP multiplexer routing</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --foreground: CanvasText;
+      --background: Canvas;
+      --viz-series-1: light-dark(#2166ae, #79baff);
+      --viz-series-2: light-dark(#a9570d, #ffb879);
+    }
+    body {
+      max-width: 750px;
+      margin: 1.5rem auto;
+      padding: 0 12px;
+      font:
+        15px/1.45 system-ui,
+        sans-serif;
+    }
+    h1 {
+      font-size: 1.25rem;
+      margin: 0;
+    }
+    .text-small {
+      font-size: 14px;
+      color: var(--ink);
+    }
+    .viz-controls {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    button {
+      border: 1px solid var(--line);
+      background: Canvas;
+      color: CanvasText;
+      padding: 9px 14px;
+      border-radius: 2em;
+      font: inherit;
+      cursor: pointer;
+    }
+    button[aria-pressed='true'] {
+      background: var(--a);
+      color: Canvas;
+    }
+    .summary {
+      margin: 0 auto;
+      text-align: center;
+      max-width: 60ch;
+    }
+  </style>
+  <body>
+    <div id="cdt-mux">
+      <h1>Inside the Codette ACP multiplexer</h1>
+      <div class="text-small text-muted">Proposed routing · encrypted relay omitted · example IDs</div>
+      <div class="viz-controls" style="margin: 14px 0 0">
+        <button type="button" class="btn" aria-pressed="true">Requests</button>
+        <button type="button" class="btn" aria-pressed="false">Updates</button>
+        <button type="button" class="btn" aria-pressed="false">Permissions</button>
+        <button type="button" class="btn" aria-pressed="false">Late join</button>
+      </div>
+      <div class="diagram"></div>
+      <div class="summary" aria-live="polite"></div>
+    </div>
+    <style>
+      #cdt-mux {
+        --fg: var(--foreground);
+        --bg: var(--background);
+        --ink: color-mix(in srgb, var(--fg) 76%, var(--bg));
+        --line: color-mix(in srgb, var(--fg) 24%, var(--bg));
+        --edge: color-mix(in srgb, var(--fg) 56%, var(--bg));
+        --a: var(--viz-series-1);
+        --b: var(--viz-series-2);
+      }
+      #cdt-mux svg {
+        display: block;
+        stroke-linejoin: round;
+        stroke-linecap: round;
+        font-family: inherit;
+      }
+    </style>
+    <script>
+      (() => {
+        const root = document.getElementById('cdt-mux'),
+          plot = root.querySelector('.diagram'),
+          buttons = [...root.querySelectorAll('button')];
+        const fg = 'var(--fg)',
+          bg = 'var(--bg)',
+          ink = 'var(--ink)',
+          rule = 'var(--line)',
+          edge = 'var(--edge)',
+          a = 'var(--a)',
+          b = 'var(--b)';
+        let mode = 0;
+        const tint = (c, v) => 'color-mix(in srgb,' + c + ' ' + v + '%,var(--bg))';
+        function draw() {
+          const w = Math.floor(plot.clientWidth);
+          if (w < 1) return;
+          const narrow = w < 480,
+            tiny = w < 370,
+            m = w / 2,
+            margin = narrow ? 8 : 20,
+            gap = narrow ? 10 : 22,
+            col = (w - 2 * margin - gap) / 2,
+            l = margin + col / 2,
+            r = w - l;
+          const font = tiny ? 12 : narrow ? 13 : 14,
+            sub = tiny ? 11 : 12;
+          let s = '';
+          function line(d, c = edge, sw = 1.2, dash = '') {
+            s +=
+              '<path d="' +
+              d +
+              '" stroke="' +
+              c +
+              '" stroke-width="' +
+              sw +
+              '" stroke-dasharray="' +
+              dash +
+              '" fill="none"/>';
+          }
+          function rect(x, y, width, h, fill = bg, stroke = rule, radius = 8) {
+            s +=
+              '<rect x="' +
+              x +
+              '" y="' +
+              y +
+              '" width="' +
+              width +
+              '" height="' +
+              h +
+              '" rx="' +
+              radius +
+              '" fill="' +
+              fill +
+              '" stroke="' +
+              stroke +
+              '"/>';
+          }
+          function label(x, y, t, size = font, weight = 400, c = fg, mono = false) {
+            s +=
+              '<text x="' +
+              x +
+              '" y="' +
+              y +
+              '" font-size="' +
+              size +
+              '" font-weight="' +
+              weight +
+              '" fill="' +
+              c +
+              '" text-anchor="middle" ' +
+              (mono ? 'font-family="ui-monospace,monospace"' : '') +
+              '>' +
+              t +
+              '</text>';
+          }
+          function dot(x, y, c, radius = 2.5) {
+            s += '<circle cx="' + x + '" cy="' + y + '" r="' + radius + '" fill="' + c + '"/>';
+          }
+          function arrow(x, top, end, color, dir, dashed = false) {
+            const head = (y, d) =>
+              line('M' + (x - 4) + ' ' + (y - 5 * d) + 'L' + x + ' ' + y + 'l4 ' + -5 * d, color, 1.6);
+            line('M' + x + ' ' + top + 'V' + end, color, 1.6, dashed ? '4 4' : '');
+            if (dir <= 0) head(top, -1);
+            if (dir >= 0) head(end, 1);
+          }
+          function group(x, y, k = 1) {
+            s += '<g transform="translate(' + x + ' ' + y + ') scale(' + k + ')">';
+          }
+          function end() {
+            s += '</g>';
+          }
+          group(l, 47);
+          rect(-41, -24, 82, 49, bg, edge, 4);
+          line('M-41 -14H41M-20 -14V25', rule);
+          [-35, -30, -25].forEach((x) => dot(x, -19, edge, 1.25));
+          line('M-36 -7h11m-11 7h8m-8 7h10M-13 -7h32m-32 6h45', edge);
+          line('M-41 25l-7 5h96l-7-5M-10 27H10', edge);
+          rect(-13, 6, 47, 13, tint(a, 10), tint(a, 65), 2);
+          if (mode === 2) {
+            line('M-8 12h17M15 12h13', a, 2.6);
+          } else if (mode === 1) {
+            line('M-8 12l3 3 6-6M6 12h21', a, 1.6);
+          } else {
+            line('M-8 12h24M26 10l3 2-3 2', a, 1.5);
+          }
+          end();
+          group(r, 46);
+          rect(-18, -31, 36, 64, bg, edge, 6);
+          line('M-5 -27H5M-5 28H5', edge, 1.8);
+          line('M-12 -18h24m-24 6H4m-16 6H9', edge);
+          rect(-13, 1, 26, 19, tint(a, 9), tint(a, 70), 3);
+          if (mode === 1) line('M-6 10l4 4 8-8', a, 2.3);
+          else if (mode === 2) line('M-9 7H8M-9 14h6M2 14h6', a, 2);
+          else line('M-8 7H8M-8 13H3', a, 1.6);
+          end();
+          [l, r].forEach((x, i) => {
+            label(x, 99, i ? 'Phone' : 'Laptop', font + 1, 500);
+            label(x, 117, narrow ? 'Codette client' : 'Headless Codette client', sub, 400, ink);
+            rect(x - col / 2, 128, col, 30, tint(a, 8), tint(a, 60), 7);
+            label(x, 148, 'ACP client', font, 500);
+          });
+          const flow = [
+            {
+              titles: ['List · ID 7', 'Prompt · ID 7'],
+              route: ['A / 7 → 101', 'B / 7 → 102'],
+              head: 'Request ID mapping',
+              detail: 'Replies return to the original caller',
+              wire: 'List 101 · Prompt 102',
+              direction: 1,
+            },
+            {
+              titles: ['Update S', 'Update S'],
+              route: ['A receives S', 'B receives S'],
+              head: 'Session subscriptions',
+              detail: 'S → A, B',
+              wire: 'session/update · S',
+              direction: -1,
+            },
+            {
+              titles: ['Cancel 17', 'Allow 42'],
+              route: ['A / 17 closed', 'B / 42 wins'],
+              head: 'One pending permission',
+              detail: '8 → A / 17, B / 42',
+              wire: 'Allow · ID 8',
+              direction: 1,
+            },
+            {
+              titles: ['Live updates', 'Replay, then live'],
+              route: ['A stays live', 'B catches up'],
+              head: 'Session S · ordered replay',
+              detail: 'Saved history + buffered live updates',
+              wire: 'Live updates · S',
+              direction: -1,
+            },
+          ][mode];
+          rect(1, 220, w - 2, 298, tint(fg, 3), edge, 14);
+          [l, r].forEach((x, i) => {
+            const d = mode === 2 && !i ? -1 : flow.direction;
+            label(x, 179, flow.titles[i], sub, 500, ink, true);
+            arrow(x, 187, 232, a, d, mode === 2 && !i);
+            rect(x - col / 2, 239, col, 33, tint(a, 7), tint(a, 55), 6);
+            label(x, 260, 'Connection ' + (i ? 'B' : 'A'), font, 500);
+            line('M' + x + ' 273V291Q' + x + ' 301 ' + (x + (i ? -10 : 10)) + ' 301H' + m, a, 1.6);
+          });
+          dot(m, 301, a, 3.4);
+          line('M' + m + ' 301V317', a, 1.6);
+          rect(margin, 318, w - 2 * margin, 123, bg, rule, 8);
+          label(
+            m,
+            343,
+            narrow ? 'Host · shared ACP mux' : 'Codette host · shared ACP multiplexer',
+            font + 1,
+            500,
+          );
+          label(m, 365, flow.head, font, 500);
+          label(m, 383, flow.detail, sub, 400, ink);
+          line('M' + (margin + 8) + ' 394H' + (w - margin - 8) + 'M' + m + ' 400V433', rule, 1);
+          [l, r].forEach((x, i) => label(x, 420, flow.route[i], sub, 500, ink, true));
+          arrow(m, 446, 467, b, flow.direction);
+          const bw = Math.min(w - margin * 2, Math.max(220, w * 0.63));
+          rect(m - bw / 2, 472, bw, 34, tint(b, 8), tint(b, 55), 7);
+          label(m, 494, 'One shared ACP connection', font, 500);
+          label(m, 539, flow.wire, sub, 500, ink, true);
+          arrow(m, 548, 572, b, flow.direction);
+          rect(margin, 579, w - 2 * margin, 61, tint(b, 5), tint(b, 52), 10);
+          label(m, 603, 'Claude ACP adapter', font + 1, 500);
+          label(m, 623, 'stdio · Claude Agent SDK', sub, 400, ink);
+          plot.innerHTML =
+            '<svg width="100%" height="650" viewBox="0 0 ' +
+            w +
+            ' 650" aria-hidden="true">' +
+            s +
+            '</svg>';
+        }
+        function choose(v) {
+          mode = [0, 1, 2, 3].includes(v) ? v : 0;
+          buttons.forEach((btn, i) => btn.setAttribute('aria-pressed', String(i === mode)));
+          root.querySelector('.summary').textContent = [
+            'Two requests with ID 7 get different IDs on the shared connection.',
+            'Updates for S go to subscribed devices A and B.',
+            'Phone approval closes the laptop request and returns one answer to Claude.',
+            'The phone receives saved history then buffered updates while the laptop stays live.',
+          ][mode];
+          draw();
+        }
+        buttons.forEach((btn, i) => btn.addEventListener('click', () => choose(i)));
+        choose(0);
+        new ResizeObserver(draw).observe(plot);
+      })();
+    </script>
+  </body>
+</html>
