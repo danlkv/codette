@@ -54,7 +54,7 @@
   <body>
     <div id="cdt-mux">
       <h1>Inside the Codette ACP multiplexer</h1>
-      <div class="text-small text-muted">Proposed routing · encrypted relay omitted · example IDs</div>
+      <div class="text-small text-muted">Routing · encrypted relay omitted · example IDs</div>
       <div class="viz-controls" style="margin: 14px 0 0">
         <button type="button" class="btn" aria-pressed="true">Requests</button>
         <button type="button" class="btn" aria-pressed="false">Updates</button>
@@ -232,7 +232,7 @@
               titles: ['Live updates', 'Replay, then live'],
               route: ['A stays live', 'B catches up'],
               head: 'Session S · ordered replay',
-              detail: 'Saved history + buffered live updates',
+              detail: 'History followed by live updates',
               wire: 'Live updates · S',
               direction: -1,
             },
@@ -283,7 +283,7 @@
             'Two requests with ID 7 get different IDs on the shared connection.',
             'Updates for S go to subscribed devices A and B.',
             'Phone approval closes the laptop request and returns one answer to Claude.',
-            'The phone receives saved history then buffered updates while the laptop stays live.',
+            'The phone catches up while the laptop continues to receive live updates.',
           ][mode];
           draw();
         }

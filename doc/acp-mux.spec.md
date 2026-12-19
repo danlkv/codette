@@ -1,94 +1,85 @@
-# Sharing an ACP session across Codette devices
+# Sharing an agent session across devices
 
-**Status** — Proposed design, based on master at `2d56e52`. The [current protocol](protocol.spec.md) remains in use. The examples target [Agent Client Protocol (ACP) v2 Preview](https://agentclientprotocol.com/announcements/acp-v2-preview).
+**A Codette session stays active when its last device disconnects.** Any authorized device can join the session, read the conversation and answer a pending question, even if another device started the turn.
 
-A laptop starts a turn. Claude asks to run a command. The laptop goes offline. The user opens Codette on a phone, sees the outstanding question and answers it. When the laptop reconnects, both devices agree on what happened. Claude received one decision and kept working throughout.
+For example, a laptop starts a task and goes offline while Claude waits for permission to run a command. The user opens the session on a phone and approves the command. Claude receives one answer. When the laptop reconnects, it shows the same conversation and no longer asks for permission.
 
-**A device owns its connection. The host owns the live agent connection.** Losing a device must never, by itself, interrupt a turn, deny a permission or close a shared session.
+## Architecture
 
-## Layers
+![Laptop and phone share one host multiplexer and one Claude adapter. Files and Git use a separate HTTP service.](acp-mux/layers.svg)
 
-![Two devices connect through an encrypted relay to one ACP multiplexer and a separate HTTP workspace service](acp-mux/layers.svg)
+Each device runs a **Codette client**. The client uses the Agent Client Protocol (ACP) for sessions and HTTP for workspace operations. The browser and CLI use the same client.
 
-The blue path carries ACP messages using Codette's encrypted WebSocket binding. Green carries HTTP workspace operations. Orange uses [ACP over stdio](https://agentclientprotocol.com/protocol/v2/transports) to reach the [Claude ACP adapter](https://github.com/agentclientprotocol/claude-agent-acp), which uses the Claude Agent SDK. One adapter connection can carry multiple sessions when the adapter supports it. Start with one adapter in one trusted host/account context. Never pool unrelated accounts.
+The **host** maintains a connection to the agent. Its **ACP multiplexer** (mux) serves all devices that share that connection. It acts as an ACP agent toward the devices and as an ACP client toward the agent. Joining a session creates a subscription on the host. It does not start another agent process.
 
-[Open the interactive routing diagram](acp-mux/routing.html) locally to explore request IDs, updates, permissions and late joins. The diagram is self-contained and uses illustrative IDs. Repository browsers may show the HTML source.
+The diagram shows the [Claude ACP adapter](https://github.com/agentclientprotocol/claude-agent-acp) connected over [stdio](https://agentclientprotocol.com/protocol/v2/transports). The adapter translates between ACP and the Claude Agent SDK. Only the adapter needs to understand Claude's message format.
 
-### What changes from master
-
-| Today | Proposed |
-|---|---|
-| [ChatLayout](../client/src/lib/ChatLayout.svelte) connects, parses Claude lines, reconciles history and handles prompts for the selected chat. | The UI observes a headless Codette client. Changing the visible chat leaves other pending requests intact. |
-| [Host session code](../host/session.js) spawns Claude or calls its SDK directly. | The host starts an ACP adapter. The adapter owns Claude-specific calls and message translation. |
-| [Relay](../server/src/index.js) broadcasts selected event types and forwards browser messages over a shared host socket. | The relay routes opaque, individually addressable channels. The mux decides which devices receive each ACP message. |
-| [HTTP workspace reads](../client/src/utils/api.js) and history requests go through the relay to host RPC. | Keep workspace HTTP. Move active conversation synchronization to ACP once history and replay parity are demonstrated. |
-
-### Ownership and exclusions
-
-| Component | Owns | Can be tested without |
+| Component | Responsibility | Independent of |
 |---|---|---|
-| Svelte UI or CLI | Navigation, selection, drafts, presentation | Wire messages, authentication, agent processes |
-| Headless Codette client | ACP client, observable session views, transcript reduction, reconnect and local cache | Svelte, Claude SDK, mux internals |
-| Transport and relay | Authentication, channel lifetime, routing, delivery. Endpoints encrypt and decrypt. | Transcript parsing, tool policy, ACP method dispatch |
-| ACP multiplexer | Connection negotiation, request correlation, subscriptions, shared decisions, join ordering | HTTP, WebSockets, credentials, Claude types, UI |
-| Host runtime | Adapter startup, workspace policy, process failure and shutdown | Browser state, transcript rendering |
-| Workspace service | Authorized filesystem and Git operations | ACP, live agent turns |
-| Claude ACP adapter | Claude-specific session and tool behavior | Codette |
+| Browser or CLI | Select a session, edit drafts and display results | Network messages and agent processes |
+| Headless Codette client | Maintain the transcript, session state and pending requests on one device | UI framework and Claude SDK |
+| Relay | Authenticate connections and route messages to the intended endpoint | ACP methods and conversation contents |
+| Multiplexer | Route ACP requests, share updates and coordinate decisions | WebSockets, HTTP, credentials and Claude types |
+| Host runtime | Manage the adapter process and enforce workspace policy | Device UI and transcript rendering |
+| Workspace service | Authorize file, directory and Git operations | Active agent turns |
 
-The mux speaks the agent side of ACP to devices and the client side to the adapter. **One shared implementation** holds per-connection records. No agent process or session manager is allocated per device. A byte-forwarding relay alone cannot implement this contract.
+## Sessions and subscriptions
 
-## Client boundary
+A device can subscribe to several sessions. A session can have several subscribers or none. Each subscription belongs to one connection and one session. Selecting another chat changes what the UI displays. The client continues to track pending requests in every session it has joined.
 
-The same headless client runs in a browser, a CLI and integration tests. It takes an established logical ACP connection and a separate workspace interface. A connection factory lets it replace a broken channel. These are illustrative interfaces, not a new SDK specification.
+The diagram shows a live session while the agent waits for permission. The forked end of each line marks the side that can have many instances.
 
-```ts
-interface CodetteClient {
-  sessions: Live<readonly SessionSummary[]>
-  pending: Live<readonly PendingRequest[]>
-  create(options: SessionOptions): Promise<Session>
-  attach(id: SessionId): Promise<Session>
-  disconnect(): Promise<void>
-}
-
-interface Session {
-  id: SessionId
-  state: Live<SessionState>
-  transcript: Live<readonly TranscriptItem[]>
-  prompt(text: string): Promise<void>
-  respond(request: RequestId, option: OptionId): Promise<void>
-  cancel(): Promise<void>
-  detach(): Promise<void>
-}
+```plantuml-svg
+@startuml
+hide circle
+hide empty members
+entity "Device connection" as Device
+entity "Live session" as Session
+entity Subscription
+entity "Pending permission" as Decision
+entity "Device request" as Request
+Device --{ Subscription
+Session --{ Subscription
+Session --{ Decision
+Subscription --{ Request
+Decision --{ Request
+@enduml
 ```
 
-`Live<T>` supports synchronous reads and subscriptions. Prompt acceptance and turn completion are distinct. Transcript and state updates continue regardless of which device submitted work. A response sent by a device is provisional until confirmed by host state. Keep reducer indexes, replay cursors and RPC IDs private. Keep pending requests for all attached sessions, including background tabs. Discovery of requests in *unattached* sessions needs a host summary or a negotiated extension if ACP listing proves insufficient.
+A device request lasts only as long as its subscription and the underlying permission remain open. Closing a subscription removes its copy of the request. The permission itself belongs to the session and can outlive every subscription.
 
-## Multiplexer contract
+### What the client observes
 
-Start with two Codette clients supporting the same pinned ACP v2 profile. Negotiate each device independently. Advertise only features the mux and adapter can actually deliver. The host chooses a stable adapter capability set before devices join. A phone cannot renegotiate the shared connection. Reject incompatible clients explicitly. Do not advertise filesystem, terminal, elicitation or other client callbacks without an owner and a routing policy. Never broadcast a request with side effects to multiple executors.
+- Creating a session subscribes the creator. Attaching to a session gives the device its current state and any requested history.
+- A client can read session state synchronously and subscribe to changes. The public view includes the transcript, activity and pending requests. It hides RPC IDs, replay cursors and internal indexes.
+- Accepting a prompt means the agent accepted the work. The client observes progress and completion separately, whichever device submitted the prompt.
+- Detaching ends one subscription. Cancelling a turn affects every subscriber. Neither detaching nor disconnecting implies cancellation.
 
-| Incoming traffic | Mux action |
+## Routing ACP messages
+
+The mux negotiates capabilities with each device separately. It advertises only features it can deliver through the shared agent connection. A device cannot change another device's negotiated capabilities, workspace roots or MCP servers. The mux rejects incompatible clients and unauthorized operations. When the agent asks a client to run a command or write a file, the mux selects one authorized executor or rejects the request.
+
+| ACP message | What the mux does |
 |---|---|
-| Device `initialize` | Answer using the supported profile and that device's capabilities. |
-| `session/list`, ordinary prompt and configuration requests | Validate access, translate the RPC ID, forward the payload and return the response or error only to its caller. Publish resulting updates to subscribers. |
-| `session/new` | Establish the session and subscribe the creator. Buffer early updates until ownership is known. |
-| `session/resume` | Distinguish restoring an inactive session from joining a live one. Serialize joins for the same session. |
-| `session/update` | Deliver in order to authorized subscribers of that session. Isolate replay from live traffic. |
-| `session/request_permission` | Keep one pending decision and issue a separate request to each eligible device. |
-| `$/cancel_request` | Translate in the sender's request namespace. Withdraw outstanding copies when the adapter cancels. |
-| `session/cancel` | Explicitly interrupt shared work when authorized. Invalidate pending decisions for the cancelled work. |
-| `session/close` or device disconnect | Detach that device. Keep the adapter alive even when the last observer leaves during a turn. |
+| `initialize` | Negotiates the capabilities of this connection. |
+| `session/list`, `session/prompt`, `session/set_config_option` | Sends the result or error only to the caller. Subscribers receive any resulting session updates. |
+| `session/new` | Subscribes the creator and delivers any updates that arrived before the session ID was known. |
+| `session/resume` | Restores an inactive session or joins a live one without changing its configuration. |
+| `session/update` | Delivers updates in order to authorized subscribers. Only the joining device receives its replay. |
+| `session/request_permission` | Sends each eligible subscriber a separate request for the same decision. |
+| `$/cancel_request` | Identifies the request on the sender's connection. If the agent withdraws a question, the mux withdraws every copy. |
+| `session/cancel` | Interrupts the shared turn and invalidates its pending decisions. |
+| `session/close` | Ends the caller's subscription. Other devices stay attached. |
 
-Keep four kinds of routing state, plus bounded buffers during joins.
+RPC request IDs are local to a connection and direction. If two devices both send request 7, the mux distinguishes the calls and sends each reply to the right caller with its original ID and type. A reconnect creates a new connection even when the device reuses an ID. A late reply cannot cross that boundary.
 
-- **Connections** carry a unique connection generation, principal, negotiated profile and outbound queue. A reconnect creates a fresh generation.
-- **Subscriptions** associate a host-scoped session with live or catching-up devices. Session IDs and tool IDs retain their agent meaning.
-- **In-flight calls** map adapter RPC IDs back to the originating connection generation and caller ID. Preserve string and numeric IDs. A and B can both send ID 7. Replies to 101 and 102 must still reach the right devices in either order. Retire mappings on completion or failure.
-- **Pending decisions** associate an adapter request with its session, offered options and per-device request IDs. Scope IDs by direction and connection generation. Multiple simultaneous requests are valid.
+[Explore the routing diagram](acp-mux/routing.html) to see requests, updates, permissions and late joins with example IDs.
 
-On detach, retire that device's routes and outstanding copies. Continue consuming any outstanding agent replies needed to maintain shared state. Never deliver a late reply to a reused channel. Bound each device's queue and detach a slow reader for resynchronization instead of blocking every other reader. Do not automatically repeat a prompt whose acceptance is unknown.
+## Permission decisions
 
-### Permission handoff
+**The first valid choice the mux receives decides the request.** The device must still have access to the session and must choose an option the agent offered. Each pending permission has its own decision, even when the agent asks several questions in one turn.
+
+### The initiating device disconnects
 
 ```mermaid
 sequenceDiagram
@@ -111,7 +102,9 @@ sequenceDiagram
     M-->>A: Current state, no open permission
 ```
 
-The mux checks membership, the request generation and the offered option, then atomically consumes the pending entry before sending the answer. First valid **explicit** selection wins. A disconnected device or a cancelled copy never counts as a denial. If an agent cancellation wins first, dismiss all copies and complete the cancellation handshake. No client may revive a closed decision.
+### Two devices answer
+
+The mux closes the decision before it forwards the winning answer. It cancels the other device requests and ignores any replies already in transit. A local click alone cannot tell a device which answer won. If the device knows only that the question closed, it dismisses the prompt without claiming a particular outcome.
 
 ```mermaid
 sequenceDiagram
@@ -130,123 +123,31 @@ sequenceDiagram
     Note over M: Discard stale response
 ```
 
-A JSON-RPC response has no response of its own. Use cancellation to dismiss outstanding prompts. If clients need the exact winning choice, publish a negotiated [Codette extension](https://agentclientprotocol.com/protocol/v2/extensibility) keyed by a stable decision ID. Never infer that a local click won. Until synchronized, show the request as closed with outcome unknown.
+### The turn is cancelled
 
-**Cancellation case.** If A interrupts the turn while B is answering, mark the affected decision inactive before forwarding the interrupt. Dismiss the device copies. Complete the outstanding adapter request with the protocol's cancelled outcome and ignore B's late selection. If a selection already reached the adapter, an interrupt cannot retroactively revoke it.
+If the agent withdraws the request or a user interrupts the turn before a choice wins, the mux closes the affected decisions and dismisses their device requests. It completes the cancelled requests with the ACP cancelled outcome. A delayed approval cannot authorize a tool after cancellation. An interrupt cannot revoke a decision already delivered to the agent.
 
-### Late join and replay
+## Joining a running session
 
-The first prototype should test adapter-assisted replay on a live session. ACP v2 [session setup](https://agentclientprotocol.com/protocol/v2/session-setup) allows resuming an active session, but this replaces its workspace roots and MCP servers. The host must preserve its trusted setup. Never apply a joining device's replacement configuration to an existing session.
+When a device joins, it receives the history it requested and the current session state. Existing subscribers continue to receive live updates once, in order. They never receive another device's history replay.
 
-```mermaid
-sequenceDiagram
-    participant A as Existing device
-    participant M as Shared mux
-    participant C as Claude ACP
-    participant B as Joining device
-    B->>M: Attach S with history
-    M->>C: Resume S with original setup and replayFrom
-    C-->>M: History for S
-    M-->>B: History for S only
-    C-->>M: replay_complete
-    M-->>B: replay_complete
-    C-->>M: Current state and resume result
-    M-->>B: Current state and resume result
-    M->>B: Reissue still-pending permissions
-    C-->>M: Next live update for S
-    M-->>A: Live update
-    M-->>B: Live update
-```
+1. The joining device receives the requested history in order. The mux keeps live updates separate so the transcript contains no gaps or duplicate chunks.
+2. For a requested replay, the mux sends `replay_complete` exactly once, even for empty history. It omits the marker when the device requested no replay. If replay fails before the marker, the client treats the history as incomplete.
+3. The mux synchronizes current activity before it returns the resume result. A session can already be running or waiting for input. The result cannot reset newer state.
+4. The mux issues fresh device requests for permissions that remain open. Historical tool calls alone never authorize actions or recreate prompts.
 
-This diagram assumes the mux can identify the replay boundary. Sending a resume request alone does **not** establish it. An in-flight live update can arrive before the adapter receives the request. Test this ordering explicitly. Existing observers must see every live update once and no duplicated history. Preserve the adapter's order, including updates before the resume result. A requested replay ends at `replay_complete`, even for an empty history. Without a replay request there is no marker. A truncated replay requires a fresh sync.
+These rules apply to both an initial attachment and a reconnect. They follow the ACP [session setup](https://agentclientprotocol.com/protocol/v2/session-setup) and [permission](https://agentclientprotocol.com/protocol/v2/tool-calls) contracts.
 
-If isolation cannot be demonstrated, use **host-retained replay** for live joins, as shown in the interactive diagram. Capture an ordered prefix from session creation or initial restore, take a sequence boundary, then queue later updates for the joining device. Replay the prefix, synchronize current state and drain the tail in order. Keep permission requests separate from historical messages. Bound retention and fail a join explicitly when the required prefix is unavailable. Reconstructing valid replay from live deltas requires ACP-specific work. Do not ship a raw frame log as a complete history.
+## Transport and failures
 
-## Relay and HTTP
+Each device has a separate authenticated channel through the relay. The relay can route encrypted messages without reading their ACP payloads. A host never shares an adapter connection across unrelated accounts. The [authentication and encryption specification](auth.spec.md) defines how the endpoints establish trust.
 
-The relay must preserve a logical bidirectional channel per device over the shared host socket. Today [the relay](../server/src/index.js) forwards device messages and broadcasts selected host events. Add channel open, data and close semantics with reconnect-safe identifiers, authorization tied to the authenticated host and delivery to a single intended recipient. Bind channel identity to the authenticated exchange. Keep ACP payloads opaque to the relay. Follow the [existing auth design](auth.spec.md) for enrollment and encryption. Validate channel isolation through the real relay.
+File, directory and Git operations use HTTP independently of agent activity. Encrypted paths and HTTP validators allow a browser to revalidate a cached file. A `304` avoids downloading the file again. The relay may still contact the host to check whether the file changed.
 
-Keep file, directory and Git requests on HTTP. Preserve existing encrypted path handling, HTTP validators and browser revalidation. A `304` can save browser bandwidth while still requiring a trip from relay to host. Test both unchanged and changed files. Keep legacy HTTP history available during migration. A client must use one authoritative history source for a given view to avoid double-appending ACP replay and HTTP results.
+| Event | Observable result |
+|---|---|
+| A device falls behind | Other devices continue receiving updates. The slow device resynchronizes if it misses data. |
+| A device loses its connection or the relay restarts | The host keeps the agent running. Devices reconnect and resume their sessions. A client never automatically resends a prompt whose acceptance is unknown. |
+| The adapter exits | The host invalidates pending requests and reports interrupted work or unknown status. Restoring saved history cannot restore an outstanding callback. |
 
-A device or relay outage leaves the local adapter running. After a relay restart, establish new channels and resynchronize. Adapter death is different. Invalidate outstanding IDs and decisions, report interrupted or unknown work, and restore persisted sessions only where supported. Never claim that an in-memory callback survived process death.
-
-## Testing strategy
-
-**Run the same user scenario through two production Codette clients.** Change the fixture underneath them. Keep actual browser and Claude end-to-end tests.
-
-```mermaid
-flowchart TB
-    Test["Permission handoff scenario"] --> A["Codette client A"]
-    Test --> B["Codette client B"]
-    A --> F{"One fixture per run"}
-    B --> F
-    F --> D["In-memory channels"]
-    F --> R["Local relay · WS + HTTP"]
-    F --> E["Authenticated relay · E2EE"]
-    D --> M["Same host mux"]
-    R --> M
-    E --> M
-    M --> S["Scripted ACP agent"]
-    M --> C["Real Claude ACP adapter"]
-```
-
-| Level | Real components | Primary assertion |
-|---|---|---|
-| Mux unit | Mux, fake peers on both sides | Exact routing, ordering and cleanup under controlled interleavings |
-| Client integration | Two headless clients, mux, in-memory channels, scripted agent | Observable state and decisions converge without sockets or Claude |
-| Relay integration | Same clients and mux, real local server, WS and HTTP, scripted agent | Per-device delivery, disconnects, paths and caching |
-| Encrypted integration | Same fixture with enrollment, authentication and E2EE | No cross-channel delivery, no plaintext ACP content, encrypted file revalidation |
-| Adapter integration | Two clients, mux and pinned Claude ACP over local stdio | Negotiation, live resume, permission and history behavior without a relay |
-| Full E2E | Headless clients, production relay, E2EE, host and real Claude ACP | Actual remote session continuity |
-| Browser E2E | Two isolated Playwright contexts, Svelte, production stack and real Claude ACP | User-visible handoff, reload, permission dismissal and files |
-
-### Reusable scenario
-
-The fixture supplies an isolated workspace and agent, two clients, bounded event waits and cleanup. Keep transport branches out of scenario code. This example uses a scripted agent. A real-agent run must observe a genuine permission request, never inject a fake one.
-
-```ts
-for (const setup of [inMemory, localRelay, encryptedRelay]) {
-  test(setup.name + " / handoff", async t => {
-    const { laptop, phone, agent, cwd } = await setup(t)
-    const s = await laptop.create({ cwd })
-    await s.prompt("Run the tests")
-    const ask = agent.askPermission(s.id)
-    await untilPending(laptop, s.id)
-    await laptop.disconnect()
-
-    const same = await phone.attach(s.id)
-    const request = await untilPending(phone, s.id)
-    await same.respond(request.id, request.allowOnce)
-    await ask.expectOneSelection(request.allowOnce)
-    await untilNoPending(phone, s.id)
-  })
-}
-```
-
-### Acceptance cases
-
-| ID | Exercise | Pass condition |
-|---|---|---|
-| M1 | Two clients initialize and send the same RPC ID. Return replies in reverse order. | One adapter connection, correct replies, no leaked mappings. |
-| M2 | A prompts in S, B joins mid-stream, another session T is active. | Matching ordered transcript for S, no duplicated chunks, no traffic from T without a subscription. |
-| M3 | Disconnect A before B joins an outstanding permission. | B can answer without the original caller. Reconnected A sees no stale prompt. |
-| M4 | Deliver opposite selections in both orders, then repeat with cancellation first. | At most one explicit decision reaches the adapter. Cancellation first authorizes nothing. |
-| M5 | Close one attachment, then all devices during generation. | No implicit cancel or close. Reattach to the same live session. |
-| M6 | Race a live chunk with resume, interrupt replay, test empty history and change the joiner's roots. | No silent gaps, false completion or changed workspace. Other subscribers remain correct. |
-| M7 | Stall a reader, reconnect with reused IDs, restart relay, then terminate the adapter separately. | Healthy clients progress, stale replies are ignored, adapter loss is surfaced. |
-| R1 | Route simultaneous replies and session updates over one host socket with two channels and an unrelated account. | Replies reach only the caller. Updates reach only authorized subscribers. |
-| R2 | Fetch a nested path containing spaces and Unicode, repeat with a validator, edit and fetch again. | Same bytes revalidate, edits are visible, encrypted paths stay opaque. Directory and Git reads still work. |
-| E1 | Start from the laptop browser, approve on the phone, reload both and inspect a changed file. | Both show the same completed work, no duplicate permission and current file contents. |
-
-Run M1–M7 with controlled peers where fault injection is required. Repeat all observable scenarios across the three scripted client fixtures. Run R1–R2 through real servers. Exercise M2–M5 and E1 with real Claude before switching the default. Retain the [Playwright suite](../tests/playwright.config.js) and existing login, enrollment and command coverage. Include scripted browser runs for reproducible UI regressions.
-
-Use explicit barriers and event deadlines instead of sleeps. Assert against public client state and recorded agent traffic. Record redacted channel, session and request IDs on failure. Tear down processes, sockets, temporary workspaces and browser contexts on both success and failure. Pin the adapter version and record negotiated capabilities. Report missing credentials or unavailable real-agent runs as skipped, never as evidence of parity. Keep live runs isolated from personal sessions and limit tool permissions to the test workspace.
-
-## Implementation sequence and decision points
-
-1. Verify [initialization](https://agentclientprotocol.com/protocol/v2/initialization), live replay, [permission handling](https://agentclientprotocol.com/protocol/v2/tool-calls) and [request cancellation](https://agentclientprotocol.com/protocol/v2/cancellation) against the pinned adapter. Check discovery and restoration of sessions created outside Codette.
-2. Build the standalone mux and two-client in-memory fixture. Decide the replay strategy from M6. Verify refusal of unsupported capabilities and handling of pending requests after a disconnect.
-3. Add relay channel routing and the HTTP regression cases. Reuse the same client scenarios through authenticated, encrypted connections.
-4. Connect Svelte and the CLI to the headless client. Keep the current path available until live-agent and browser acceptance passes, including history, model settings, tools and workspace access.
-
-Defer a generic RPC framework, multi-provider orchestration, a browser implementation of the Claude SDK and arbitrary third-party client support. The first milestone is a reproducible two-device handoff.
+[Implementation notes and testing strategy](acp-mux.implementation.md)

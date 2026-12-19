@@ -71,6 +71,4 @@
   <rect class="agent" x="52" y="663" width="548" height="82" rx="12"/>
   <text class="title" x="326" y="696">Claude ACP adapter</text>
   <text class="note" x="326" y="723">claude-agent-acp · Claude Agent SDK</text>
-  <text x="724" y="695" class="note">No relay or HTTP</text>
-  <text x="724" y="717" class="note">in mux tests</text>
 </svg>
