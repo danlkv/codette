@@ -124,6 +124,8 @@ no agents running.
 7. New client deletes a session C, once host deletes it, server broadcasts new session list.
 8. Original client's ui stops showing session C in list.
 
+Full-screen overview of past work across locations: [`dashboard.spec.md`](dashboard.spec.md).
+
 ### File management
 
 As a subsection in sidebar below session list section, user can explore directory tree at session's

@@ -171,3 +171,21 @@ export async function fetchGitFileDiff(sessionId, file, token) {
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return decryptResponse(await res.json());
 }
+
+// ── Dashboard ────────────────────────────────────────────────────────────────
+/** Summaries of `ids`; every response also carries `activity` for all sessions. */
+export async function fetchSessionSummaries({ ids = [] }, token) {
+  wtrace('client', 'server', 'session_summaries');
+  const q = new URLSearchParams();
+  if (ids.length) q.set('ids', ids.join(','));
+  const res = await authFetch(`/api/session_summaries?${q}`, {}, token);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return decryptResponse(await res.json());
+}
+
+export async function fetchHarnessStatus(token) {
+  wtrace('client', 'server', 'harness_status');
+  const res = await authFetch('/api/harness_status', {}, token);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return decryptResponse(await res.json());
+}
