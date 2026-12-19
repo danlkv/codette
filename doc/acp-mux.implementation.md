@@ -6,11 +6,15 @@ The [session specification](acp-mux.spec.md) defines what users and clients can 
 
 From the repository root, run `npm ci` and `npm run test:acp`. This uses the ACP SDK's in-memory connections, two headless Codette clients and a scripted agent. No credentials or network are needed after installation.
 
-- **Two terminals.** Run `npm run test:cli` on Unix. The test starts two CLI processes with an offline demo agent, shares a permission through a private socket and checks that the listener stays usable when the guest exits.
+- **Two terminals.** Run `npm run test:cli` on Unix. The test starts two CLI processes with an offline demo agent, shares a permission and a form through a private socket and checks that the listener stays usable when the guest exits.
 - **Real adapter checks.** Run `npm ci --prefix adapters` and `npm run test:adapters`. The separate lockfile keeps agent binaries out of the ordinary test install. Each test uses a temporary home and workspace without account credentials. Claude can create and resume an empty session there. Codex requires authentication to list sessions. These checks do not submit prompts to a model.
 - **Browser check.** Run `npm ci --prefix client`, install Playwright Chromium if needed, then run `npm run test:agent-picker`. A scripted host advertises Claude and Codex. The test checks the selection sent with the first prompt and the agent labels. The production host advertises only Claude.
 
 The prototype uses one workspace per mux. The adapter handles ACP over stdio. The mux uses the SDK for per-connection request IDs and cancellation. The mux lists sessions created during its lifetime. A joining client gets a snapshot of messages, tool calls and foreground state. The mux refuses a full replay when it encounters unsupported updates or exceeds its replay budget. It does not restore stored sessions or connect to the production relay yet.
+
+### Claude questions
+
+The headless client and the mux each send `capabilities.elicitation.form: {}` in their ACP `initialize` request. The Claude adapter disables `AskUserQuestion` when the mux omits this capability. When enabled, the adapter turns a tool call into a session-scoped `elicitation/create` request. The mux forwards it to attached devices that support forms. The CLI collects a complete answer before submitting it. The prototype cancels requests without a session and does not advertise URL support.
 
 ## Migration
 
@@ -51,7 +55,7 @@ interface Session {
 
 ## Routing state
 
-Start with two Codette clients supporting the same pinned ACP v2 profile. Negotiate each device independently. Advertise only features the mux and adapter can actually deliver. The host chooses a stable adapter capability set before devices join. A phone cannot renegotiate the shared connection. Reject incompatible clients explicitly. Do not advertise filesystem, terminal, elicitation or other client callbacks without an owner and a routing policy. Never broadcast a request with side effects to multiple executors.
+Start with two Codette clients supporting the same pinned ACP v2 profile. Negotiate each device independently. Advertise only features the mux and adapter can actually deliver. The host chooses a stable adapter capability set before devices join. A phone cannot renegotiate the shared connection. Reject incompatible clients explicitly. Do not advertise filesystem, terminal or other client callbacks without an owner and a routing policy. Never broadcast a request with side effects to multiple executors.
 
 Buffer early updates until the mux knows which device created the session. Serialize concurrent joins to the same session and bound the buffer used during replay. Track four kinds of routing state.
 

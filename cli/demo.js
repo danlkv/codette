@@ -15,7 +15,30 @@ export function demoAgent() {
       await send({ sessionUpdate: 'user_message', messageId, content: prompt });
       const text = prompt[0].text;
       let reply = 'Echo: ' + text;
-      if (text === 'ask') {
+      if (text === 'question') {
+        await send({ sessionUpdate: 'state_update', state: 'requires_action' });
+        const { action, content } = await client.request('elicitation/create', {
+          mode: 'form',
+          sessionId,
+          message: 'Which color should I use?',
+          requestedSchema: {
+            type: 'object',
+            properties: {
+              question_0: {
+                type: 'string',
+                title: 'Color',
+                oneOf: [
+                  { const: 'red', title: 'Red' },
+                  { const: 'blue', title: 'Blue' },
+                ],
+              },
+              question_0_custom: { type: 'string', title: 'Other' },
+            },
+          },
+        });
+        const color = content?.question_0 ?? content?.question_0_custom;
+        reply = action === 'accept' && color ? 'Selected color: ' + color : 'Question skipped.';
+      } else if (text === 'ask') {
         await send({ sessionUpdate: 'state_update', state: 'requires_action' });
         const { outcome } = await client.request('session/request_permission', {
           sessionId,

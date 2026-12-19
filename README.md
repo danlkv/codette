@@ -30,7 +30,7 @@ Run the server anywhere reachable from the public internet (a $5/mo VPS works). 
 
 Use Node 22 or later. From the repository root, run `npm ci` and then
 `npm run cli -- --agent demo` for an offline session. Type `ask` to try a permission
-request. The demo only echoes text and prints a greeting when allowed.
+request or `question` to try a form. Other messages echo back.
 
 For a real agent, install the pinned adapters once with `npm ci --prefix adapters`.
 Sign in to the agent on this machine. Start a fresh session in a trusted workspace.
@@ -43,6 +43,11 @@ npm run cli -- --agent codex --cwd /path/to/project
 The default is Claude in the repository directory. Messages use your agent account
 and can incur charges. Use `/pending` to inspect questions, `/answer 1 2` to select
 option 2 for request 1, `/cancel` to interrupt a turn and `/quit` to exit.
+
+Claude’s `AskUserQuestion` appears as a form. Follow the numbered choices, use
+`/answer 1 1,3` for multiple selections or `/answer 1 other your text` for a
+custom answer. For several questions, answer each in turn on the same terminal.
+Only the complete form is sent. Use `/decline 1` to skip the form.
 
 ### Share a session between two terminals
 

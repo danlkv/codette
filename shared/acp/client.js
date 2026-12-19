@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { client } from '@agentclientprotocol/sdk/experimental/v2';
-import { SessionView, initialize, cancelled } from './session.js';
+import { SessionView, initialize, cancelled, formCancelled } from './session.js';
+import { validForm } from './form.js';
 
 function live(initial) {
   const listeners = new Set();
@@ -36,10 +37,13 @@ export class CodetteClient {
       .onNotification('session/update', ({ params }) => {
         this.#session(params.sessionId).update(params.update);
       })
-      .onRequest('session/request_permission', (context) => this.#permission(context))
+      .onRequest('session/request_permission', (context) =>
+        this.#ask('session/request_permission', context),
+      )
+      .onRequest('elicitation/create', (context) => this.#ask('elicitation/create', context))
       .connect(target);
     this.#connection.signal.addEventListener('abort', () => {
-      for (const request of this.#pending.values()) request.finish(cancelled);
+      for (const request of this.#pending.values()) request.cancel();
       for (const session of this.#sessions.values()) session.state.set('disconnected');
       this.#sessions.clear();
     });
@@ -128,10 +132,17 @@ export class CodetteClient {
           active();
           await agent.notify('session/cancel', { sessionId: id });
         },
-        respond: async (requestId, optionId) => {
+        respond: async (requestId, answer) => {
           active();
           const request = this.#pending.get(requestId);
           if (!request || request.sessionId !== id) throw new Error('Request is no longer pending');
+          if (request.form) {
+            if (answer?.action === 'decline') return request.finish({ action: 'decline' });
+            if (answer?.action !== 'accept' || !validForm(request.requestedSchema, answer.content))
+              throw new Error('Invalid form answer');
+            return request.finish({ action: 'accept', content: answer.content });
+          }
+          const optionId = answer;
           if (!request.options.some((o) => o.optionId === optionId)) throw new Error('Unknown option');
           request.finish({ outcome: { outcome: 'selected', optionId } });
         },
@@ -147,19 +158,22 @@ export class CodetteClient {
     return session;
   }
 
-  #permission({ params, signal }) {
-    if (signal.aborted) return cancelled;
+  #ask(method, { params, signal }) {
+    const form = method === 'elicitation/create';
+    const cancellation = form ? formCancelled : cancelled;
+    if (form && (params.mode !== 'form' || !params.sessionId)) return formCancelled;
+    if (signal.aborted) return cancellation;
     const id = ++this.#nextRequest;
     const { promise, resolve } = Promise.withResolvers();
     const publish = () => this.pending.set(Array.from(this.#pending.values(), (p) => p.public));
-    const cancel = () => finish(cancelled);
+    const cancel = () => finish(cancellation);
     const finish = (outcome) => {
       if (!this.#pending.delete(id)) return;
       signal.removeEventListener('abort', cancel);
       resolve(outcome);
       publish();
     };
-    this.#pending.set(id, { ...params, public: { ...params, id }, finish });
+    this.#pending.set(id, { ...params, form, public: { ...params, id, method }, finish, cancel });
     signal.addEventListener('abort', cancel, { once: true });
     publish();
     return promise;

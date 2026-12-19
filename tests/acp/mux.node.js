@@ -256,3 +256,63 @@ test('M6: a client refuses a resume result with no replay marker', async (t) => 
   t.after(() => device.disconnect());
   await assert.rejects(device.attach('s'), /Incomplete history replay/);
 });
+
+const form = {
+  mode: 'form',
+  message: 'Select colors',
+  requestedSchema: {
+    type: 'object',
+    properties: { colors: { type: 'array', items: { type: 'string', enum: ['red', 'blue'] } } },
+    required: ['colors'],
+  },
+};
+
+test('a form survives disconnect and only reaches subscribers with form support', async (t) => {
+  const { a, b, connection, mux, connect } = await setup(t);
+  assert.deepEqual((await connection.initialized).request.capabilities.elicitation, { form: {} });
+  const s = await a.create();
+  let offers = 0;
+  const old = client()
+    .onRequest('elicitation/create', () => {
+      offers++;
+      return { action: 'decline' };
+    })
+    .connect(mux.device());
+  await old.agent.request('initialize', { ...initialize, capabilities: {} });
+  await old.agent.request('session/resume', { sessionId: s.id, cwd });
+  const result = connection.client.request('elicitation/create', { ...form, sessionId: s.id });
+  await pending(a);
+  a.disconnect();
+  const phone = await b.attach(s.id);
+  const [request] = await pending(b);
+  assert.equal(request.method, 'elicitation/create');
+  for (const content of [{}, { colors: 'red' }, { colors: ['green'] }, { colors: ['red', 'red'] }]) {
+    await assert.rejects(phone.respond(request.id, { action: 'accept', content }), /Invalid form/);
+  }
+  const answer = { action: 'accept', content: { colors: ['blue', 'red'] } };
+  await phone.respond(request.id, answer);
+  assert.deepEqual(await result, answer);
+  assert.equal(offers, 0);
+  const back = await connect();
+  await back.attach(s.id);
+  assert.deepEqual(back.pending.get(), []);
+});
+
+test('declining a form dismisses its copies and leaves the permission pending', async (t) => {
+  const { a, b, connection, ask } = await setup(t);
+  const s = await a.create();
+  const phone = await b.attach(s.id);
+  const permission = ask(s.id);
+  const result = connection.client.request('elicitation/create', { ...form, sessionId: s.id });
+  const [[, left], [, right]] = await Promise.all([pending(a, 2), pending(b, 2)]);
+  await phone.respond(right.id, { action: 'decline' });
+  assert.deepEqual(await result, { action: 'decline' });
+  await pending(a);
+  await assert.rejects(s.respond(left.id, { action: 'decline' }), /no longer pending/);
+  const next = connection.client.request('elicitation/create', { ...form, sessionId: s.id });
+  await pending(a, 2);
+  await s.cancel();
+  assert.deepEqual(await next, { action: 'cancel' });
+  assert.deepEqual(await permission, cancelled);
+  await Promise.all([pending(a, 0), pending(b, 0)]);
+});

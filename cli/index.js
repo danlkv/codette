@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createInterface, clearLine, cursorTo } from 'node:readline';
 import { parseArgs } from 'node:util';
+import { formDraft } from './form.js';
 import { openSession } from './connection.js';
 
 const usage = `npm run cli -- [--agent claude|codex|demo] [--cwd DIR] [--listen NAME]
@@ -9,7 +10,7 @@ npm run cli -- --mux unix:NAME
 
 The default mux is local. Set CODETTE_MUX or pass --mux to override it.
 A local CLI owns its session. Exit stops the adapter and disconnects other terminals.`;
-const commands = '/status   /pending   /answer REQUEST OPTION   /cancel   /help   /quit';
+const commands = '/status   /pending   /answer REQUEST VALUE   /decline REQUEST   /cancel   /help   /quit';
 
 // Agent output is data, including strings that look like terminal escapes.
 const clean = (text) => String(text).replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, '');
@@ -41,8 +42,14 @@ function chat({ client, session, cwd }, options) {
     }
     print(text);
   }
+  const drafts = new Map();
   function pending(requests) {
     for (const request of requests) {
+      if (request.method === 'elicitation/create') {
+        if (!drafts.has(request.id)) drafts.set(request.id, formDraft(request));
+        drafts.get(request.id).show(line);
+        continue;
+      }
       line('Permission ' + request.id + ' · ' + request.title);
       if (request.description) line(request.description);
       if (request.subject) line(JSON.stringify(request.subject, null, 2));
@@ -55,7 +62,7 @@ function chat({ client, session, cwd }, options) {
   line((session.agentId ?? options.mux) + ' · ' + cwd + ' · session ' + session.id);
   if (options.listen) line('Join from another terminal: npm run cli -- --mux unix:' + options.listen);
   if (session.agentId === 'demo')
-    line('Offline demo. Type ask for a permission request, or any text to echo.');
+    line('Offline demo. Type ask for a permission, question for a form, or any other text to echo.');
   line(commands);
 
   const off = [
@@ -98,7 +105,10 @@ function chat({ client, session, cwd }, options) {
       } else if (state === 'idle' && active) line('[idle]');
     }),
     client.pending.subscribe((requests) => {
-      if (requests.length) pending(requests);
+      for (const id of drafts.keys()) {
+        if (!requests.some((r) => r.id === id)) drafts.delete(id);
+      }
+      pending(requests);
     }),
   ];
   rl.on('SIGINT', () => {
@@ -116,12 +126,29 @@ function chat({ client, session, cwd }, options) {
     if (value === '/pending')
       return client.pending.get().length ? pending(client.pending.get()) : line('No pending requests.');
     if (value === '/cancel') return void session.cancel().then(() => line('Interrupt requested.'), report);
-    if (/^\/answer\b/.test(value)) {
-      const match = /^\/answer (\d+) (\d+)$/.exec(value);
-      const request = match && client.pending.get().find((p) => p.id === Number(match[1]));
-      const option = request?.options[Number(match?.[2]) - 1];
-      if (!option) return line('Use /pending to see valid choices.');
-      session.respond(request.id, option.optionId).then(() => line('Answer sent.'), report);
+    if (/^\/(answer|decline)\b/.test(value)) {
+      const match = /^\/(answer|decline)\s+(\d+)(?:\s+(.+))?$/.exec(value);
+      const request = match && client.pending.get().find((p) => p.id === Number(match[2]));
+      if (!request) return line('Use /pending to see valid choices.');
+      const [, command, , input] = match;
+      const draft = drafts.get(request.id);
+      let answer;
+      if (command === 'decline' && draft && !input) {
+        answer = { action: 'decline' };
+      } else if (command !== 'answer' || !input) {
+        return pending([request]);
+      } else if (draft) {
+        try {
+          answer = draft.answer(input);
+          if (!answer) return draft.show(line);
+        } catch (error) {
+          return report(error);
+        }
+      } else {
+        answer = /^\d+$/.test(input) && request.options[Number(input) - 1]?.optionId;
+        if (!answer) return line('Use /pending to see valid choices.');
+      }
+      session.respond(request.id, answer).then(() => line('Answer sent.'), report);
       return;
     }
     if (value.startsWith('/')) return line(commands);

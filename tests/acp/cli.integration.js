@@ -48,7 +48,7 @@ function terminal(t, home, args, mode = 'local') {
 }
 
 test(
-  'two terminal processes share a pending permission and survive a peer disconnect',
+  'two terminal processes share a permission and forms and survive a peer disconnect',
   { timeout: 10000 },
   async (t) => {
     const home = await mkdtemp(join(tmpdir(), 'codette-cli-'));
@@ -61,6 +61,18 @@ test(
     await peer.wait('Permission 1');
     peer.send('/answer 1 1');
     await Promise.all([host.wait('Hello from Codette!'), peer.wait('Hello from Codette!')]);
+    host.send('question');
+    await Promise.all([host.wait('Question 2'), peer.wait('Question 2')]);
+    peer.send('/answer 2 9');
+    await peer.wait('Invalid answer');
+    peer.send('/answer 2 2');
+    await Promise.all([host.wait('Selected color: blue'), peer.wait('Selected color: blue')]);
+    host.send('/answer 2 1');
+    await host.wait('Use /pending to see valid choices.');
+    host.send('question');
+    await host.wait('Question 3');
+    host.send('/answer 3 other forest green');
+    await peer.wait('Selected color: forest green');
     await peer.quit();
     host.send('after disconnect');
     await host.wait('Echo: after disconnect');

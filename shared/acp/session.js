@@ -53,6 +53,7 @@ export class SessionView {
 export const initialize = {
   protocolVersion: 2,
   info: { name: 'codette', version: '0.1.0' },
-  capabilities: {},
+  capabilities: { elicitation: { form: {} } },
 };
 export const cancelled = { outcome: { outcome: 'cancelled' } };
+export const formCancelled = { action: 'cancel' };

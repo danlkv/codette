@@ -75,6 +75,7 @@ The arrows show the direction of each request or notification. Responses travel 
 | `session/resume` | Device → mux, then mux → agent if needed | Restores an inactive session or joins a live one without changing its configuration. |
 | `session/update` | Agent → mux → subscribers | Delivers updates in order to authorized subscribers. Only the joining device receives its replay. |
 | `session/request_permission` | Agent → mux → eligible devices | Sends each eligible subscriber a separate request for the same decision. |
+| `elicitation/create` | Agent → mux → eligible devices | Sends a session form to subscribers that negotiated form support. |
 | `$/cancel_request` | Either direction, from the original requester | Identifies the request on the sender's connection. If the agent withdraws a question, the mux withdraws every copy. |
 | `session/cancel` | Device → mux → agent | Interrupts the shared turn and invalidates its pending decisions. |
 | `session/close` | Device → mux | Ends the caller's subscription. Other devices stay attached. |
@@ -90,9 +91,11 @@ A reconnect creates a new connection. A late reply from a previous connection ca
 
 [Explore the routing diagram](acp-mux/routing.html) to see requests, updates, permissions and late joins with example IDs.
 
-## Permission decisions
+## Permissions and questions
 
 **The first valid choice the mux receives decides the request.** The device must still have access to the session and must choose an option the agent offered. Each pending permission has its own decision, even when the agent asks several questions in one turn.
+
+A form asks for information. A device may submit an answer that matches the form schema or decline the form. The same first-answer rule applies. A partial draft stays on the device. If that device disconnects, another subscriber can answer the entire form. Answering a form never grants a tool permission.
 
 ### The initiating device disconnects
 
@@ -140,7 +143,7 @@ sequenceDiagram
 
 ### The turn is cancelled
 
-If the agent withdraws the request or a user interrupts the turn before a choice wins, the mux closes the affected decisions and dismisses their device requests. It completes the cancelled requests with the ACP cancelled outcome. A delayed approval cannot authorize a tool after cancellation. An interrupt cannot revoke a decision already delivered to the agent.
+If the agent withdraws the request or a user interrupts the turn before a choice wins, the mux closes the affected decisions and dismisses their device requests. It returns `outcome: cancelled` for a permission and `action: cancel` for a form. A delayed approval cannot authorize a tool after cancellation. An interrupt cannot revoke a decision already delivered to the agent.
 
 ## Joining a running session
 
@@ -149,7 +152,7 @@ When a device joins, it receives the history it requested and the current sessio
 1. The joining device receives the requested history in order. The mux keeps live updates separate so the transcript contains no gaps or duplicate chunks.
 2. For a requested replay, the mux sends `replay_complete` exactly once, even for empty history. It omits the marker when the device requested no replay. If replay fails before the marker, the client treats the history as incomplete.
 3. The mux synchronizes current activity before it returns the resume result. A session can already be running or waiting for input. The result cannot reset newer state.
-4. The mux issues fresh device requests for permissions that remain open. Historical tool calls alone never authorize actions or recreate prompts.
+4. The mux issues fresh device requests for permissions and forms that remain open. Historical tool calls alone never authorize actions or recreate prompts.
 
 These rules apply to both an initial attachment and a reconnect. They follow the ACP [session setup](https://agentclientprotocol.com/protocol/v2/session-setup) and [permission](https://agentclientprotocol.com/protocol/v2/tool-calls) contracts.
 
@@ -206,11 +209,12 @@ flowchart TB
 | M5 | Close one attachment, then all devices during generation. | No implicit cancel or close. Reattach to the same live session. |
 | M6 | Race a live chunk with resume, interrupt replay, test empty history and change the joiner's roots. | No silent gaps, false completion or changed workspace. Other subscribers remain correct. |
 | M7 | Stall a reader, reconnect with reused IDs, restart relay, then terminate the adapter separately. | Healthy clients progress, stale replies are ignored, adapter loss is surfaced. |
+| M8 | Send a form and a permission together. Join from another device and answer the form there. | Only form-capable subscribers see the question. One valid submission or decline dismisses all copies. The permission stays open. |
 | R1 | Route simultaneous replies and session updates over one host socket with two channels and an unrelated account. | Replies reach only the caller. Updates reach only authorized subscribers. |
 | R2 | Fetch a nested path containing spaces and Unicode, repeat with a validator, edit and fetch again. | Same bytes revalidate, edits are visible, encrypted paths stay opaque. Directory and Git reads still work. |
 | E1 | Start from the laptop browser, approve on the phone, reload both and inspect a changed file. | Both show the same completed work, no duplicate permission and current file contents. |
 
-The scripted agent makes timing and failures reproducible. Tests control when requests arrive and check both the public state of each client and the messages the agent receives. M1–M7 cover the mux and client behavior. R1 and R2 require real servers. Browser tests use separate device contexts.
+The scripted agent makes timing and failures reproducible. Tests control when requests arrive and check both the public state of each client and the messages the agent receives. M1–M8 cover the mux and client behavior. R1 and R2 require real servers. Browser tests use separate device contexts.
 
 Real-agent tests exercise joining, handoff, conflicting replies and detachment (M2–M5) as well as the complete browser scenario (E1). A real permission request must come from the agent. A skipped run does not establish compatibility.
 

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 import { agent, client, RequestError } from '@agentclientprotocol/sdk/experimental/v2';
-import { SessionView, initialize, cancelled } from './session.js';
+import { SessionView, initialize, cancelled, formCancelled } from './session.js';
+import { validForm } from './form.js';
 
 // One account, workspace and adapter. The SDK correlates requests separately on
-// each connection. Only subscriptions and permission decisions cross connections.
+// each connection. Only subscriptions and user decisions cross connections.
 export class AcpMultiplexer {
   #sessions = new Map();
   #devices = new Set();
+  #formDevices = new WeakSet();
   #adapter;
   #cwd;
   #limit;
@@ -20,7 +22,10 @@ export class AcpMultiplexer {
     this.#limit = maxReplayBytes;
     this.#adapter = client()
       .onNotification('session/update', ({ params }) => this.#update(params))
-      .onRequest('session/request_permission', (context) => this.#ask(context))
+      .onRequest('session/request_permission', (context) =>
+        this.#ask('session/request_permission', context),
+      )
+      .onRequest('elicitation/create', (context) => this.#ask('elicitation/create', context))
       .connect(target);
     this.#adapter.signal.addEventListener('abort', () => {
       for (const device of this.#devices) device.close();
@@ -60,10 +65,11 @@ export class AcpMultiplexer {
           for (const session of this.#sessions.values()) this.#detach(session, device);
         });
       })
-      .onRequest('initialize', () => ({
-        ...initialize,
-        capabilities: { session: {} },
-      }))
+      .onRequest('initialize', ({ params }) => {
+        if (params.capabilities?.elicitation?.form != null) this.#formDevices.add(device);
+        else this.#formDevices.delete(device);
+        return { ...initialize, capabilities: { session: {} } };
+      })
       .onRequest('session/list', () => ({
         sessions: Array.from(this.#sessions.keys(), (sessionId) => ({ sessionId, cwd: this.#cwd })),
       }))
@@ -90,7 +96,7 @@ export class AcpMultiplexer {
       .onNotification('session/cancel', ({ params }) => {
         const session = this.#sessions.get(params.sessionId);
         if (!session?.devices.has(device)) return;
-        for (const question of session.pending) question.finish(cancelled);
+        for (const question of session.pending) question.cancel();
         return this.#adapter.agent.notify('session/cancel', params);
       });
   }
@@ -198,26 +204,40 @@ export class AcpMultiplexer {
     for (const question of session.pending) question.withdraw(device);
   }
 
-  #ask({ params, signal }) {
+  #ask(method, { params, signal }) {
+    const form = method === 'elicitation/create';
+    const cancellation = form ? formCancelled : cancelled;
+    if (form && (params.mode !== 'form' || !params.sessionId)) return formCancelled;
     const session = this.#sessions.get(params.sessionId);
-    if (!session || signal.aborted) return cancelled;
+    if (!session || signal.aborted) return cancellation;
+    const formDevices = this.#formDevices;
     const copies = new Map();
     const { promise, resolve } = Promise.withResolvers();
-    const cancel = () => question.finish(cancelled);
+    const cancel = () => question.finish(cancellation);
     const question = {
+      cancel,
       offer(device) {
+        if (form && !formDevices.has(device)) return;
         if (copies.has(device) || !session.devices.has(device)) return;
         const controller = new AbortController();
         copies.set(device, controller);
         device.client
-          .request('session/request_permission', params, {
+          .request(method, params, {
             cancellationSignal: controller.signal,
             stopWaitingOnCancel: true,
           })
           .then(
-            ({ outcome }) => {
+            (response) => {
               if (copies.get(device) !== controller || device.signal.aborted) return;
               copies.delete(device);
+              if (form) {
+                if (response.action === 'decline') question.finish({ action: 'decline' });
+                if (response.action === 'accept' && validForm(params.requestedSchema, response.content)) {
+                  question.finish({ action: 'accept', content: response.content });
+                }
+                return;
+              }
+              const { outcome } = response;
               if (
                 outcome.outcome === 'selected' &&
                 params.options.some((o) => o.optionId === outcome.optionId)
