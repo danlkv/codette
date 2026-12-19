@@ -245,6 +245,25 @@ app.get('/api/sessions/:id/history', expensiveLimiter, requireJwt, requireHost, 
   res.on('close', () => host.rpc.cancel(rid));
 });
 
+// ── Dashboard ────────────────────────────────────────────────────────────────
+// ?since=<ms> — full summaries for sessions active since then; ?ids=a,b — and these.
+app.get('/api/session_summaries', expensiveLimiter, requireJwt, requireHost, (req, res) => {
+  const since = Number(req.query.since);
+  const ids = typeof req.query.ids === 'string' && req.query.ids ? req.query.ids.split(',').slice(0, 200) : [];
+  const rid = req.claudeHost.rpc.call(req.claudeHost.ws, 'get_session_summaries',
+    { since: Number.isFinite(since) ? since : null, ids },
+    (err, result) => { if (!res.headersSent) err ? res.status(504).json({ error: err.message }) : res.json(result); },
+    30000);
+  res.on('close', () => req.claudeHost.rpc.cancel(rid));
+});
+
+app.get('/api/harness_status', expensiveLimiter, requireJwt, requireHost, (req, res) => {
+  const rid = req.claudeHost.rpc.call(req.claudeHost.ws, 'get_harness_status', {},
+    (err, result) => { if (!res.headersSent) err ? res.status(504).json({ error: err.message }) : res.json(result); },
+    30000);
+  res.on('close', () => req.claudeHost.rpc.cancel(rid));
+});
+
 // ── File system listing ───────────────────────────────────────────────────────
 app.get('/api/sessions/:id/fs', expensiveLimiter, requireJwt, requireHost, (req, res) => {
   const encPath = req.query.enc_path;

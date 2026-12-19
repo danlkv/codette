@@ -16,6 +16,8 @@ import { hmacVerify, deriveKey, deriveNonceKey, deriveAuthKey, encrypt, encryptD
 import { APP_NAME } from '../shared/constants.js';
 import { signHandshakeProof, loadOrGenerateKeyMaterial } from './auth.js';
 import { HostServerTransport } from './server-transport.js';
+import { createIndex } from './dashboard/index.js';
+import { fetchHarnessStatus } from './dashboard/status.js';
 
 // ── Config loading ──────────────────────────────────────────────────────────
 // Precedence: CLI flags > env vars > credentials.json > defaults
@@ -635,6 +637,24 @@ rpc.register('get_git_diff', (msg) => {
   }) : [];
   log('info', 'get_git_diff', { commit: msg.commit, size: diff.length, files: stat.length });
   return { diff: diff.slice(0, MAX), stat };
+});
+
+// ── Dashboard (doc/dashboard.contract.md) ───────────────────────────────────
+const HOST_STARTED_AT = Date.now();
+const dashIndex = createIndex({ projectsDir: join(CLAUDE_DIR, 'projects'), home: homedir() });
+rpc.register('get_session_summaries', (msg) => dashIndex.summaries({
+  since: Number.isFinite(msg.since) ? msg.since : null,
+  ids: Array.isArray(msg.ids) ? msg.ids.map(String) : [],
+}));
+// Each fetch starts a short-lived SDK process; share one answer for a minute.
+let harnessStatus = null; // { at, promise }
+rpc.register('get_harness_status', () => {
+  if (!harnessStatus || Date.now() - harnessStatus.at > 60_000) {
+    const promise = fetchHarnessStatus({ hostStartedAt: HOST_STARTED_AT });
+    harnessStatus = { at: Date.now(), promise };
+    promise.catch(() => { if (harnessStatus?.promise === promise) harnessStatus = null; });
+  }
+  return harnessStatus.promise;
 });
 
 rpc.register('get_session_history', (msg) => {

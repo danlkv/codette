@@ -220,9 +220,10 @@
       <section id="dash" aria-label="Dashboard">
         <div class="dash-head"><span>Dashboard</span><button class="close" id="closeDash" title="Close dashboard">×</button></div>
         <div class="list">
+          <section class="sec"><div class="sec-head">Account</div><div class="status" id="account"></div></section>
           <section class="sec"><div class="sec-head">Host</div><div class="status" id="status"></div></section>
           <section class="sec" id="activeSec"><div class="sec-head">Running</div><div id="active"></div></section>
-          <section class="sec"><div class="tl" id="timeline" aria-label="Timeline of chats"></div></section>
+          <section class="sec"><div class="sec-head">Activity</div><div class="tl" id="timeline" aria-label="Timeline of chats"></div></section>
           <section class="sec"><div class="sec-head">Chats</div><div id="list"></div></section>
         </div>
       </section>
@@ -269,8 +270,8 @@ let mcpOpen = false, mcpFilter = '', mcpState = 'all';
 const STATES = ['failed', 'needs auth', 'connected'];
 const mcpDot = { 'connected': 'idle', 'needs auth': 'warn', 'failed': 'err' };
 function renderStatus() {
-  const el = document.getElementById('status');
-  if (!harness) { el.innerHTML = '<span class="item muted">…</span>'; return; }
+  const el = document.getElementById('status'), acc = document.getElementById('account');
+  if (!harness) { el.innerHTML = acc.innerHTML = '<span class="item muted">…</span>'; return; }
   const status = harness;
   const count = st => status.mcps.filter(m => m.state === st).length;
   const shown = status.mcps
@@ -279,11 +280,12 @@ function renderStatus() {
     .sort((a, b) => STATES.indexOf(a.state) - STATES.indexOf(b.state) || a.name.localeCompare(b.name));
   const chip = m => `<span class="item" title="${esc(m.state)}"><span class="dot ${mcpDot[m.state]}"></span> ${esc(m.name)}</span>`;
   const countBtn = st => count(st) ? `<button class="linkish" data-state="${st}"><span class="dot ${mcpDot[st]}"></span> ${count(st)} ${st === 'needs auth' ? 'need auth' : st}</button>` : '';
-  el.innerHTML = `
+  acc.innerHTML = `
     <span class="item"><span class="k">Login</span><span class="dot ${status.login.ok ? 'idle' : 'err'}"></span> ${esc(status.login.label)}</span>
+    <span class="item"><span class="k">Limits</span>${status.limits ? status.limits.map(l =>
+      `<span class="limit" title="resets ${new Date(l.resetsAt).toLocaleString()}">${esc(l.name)} <span class="meter${l.used >= 0.8 ? ' high' : ''}"><span style="width:${Math.round(l.used * 100)}%"></span></span> ${Math.round(l.used * 100)}%</span>`).join('') : '<span class="muted">unavailable</span>'}</span>`;
+  el.innerHTML = `
     <span class="item" title="${new Date(status.hostStartedAt).toLocaleString()}"><span class="k">Uptime</span>${uptime(now - status.hostStartedAt)}</span>
-    <span class="item"><span class="k">Limits</span>${(status.limits || []).map(l =>
-      `<span class="limit" title="resets ${new Date(l.resetsAt).toLocaleString()}">${esc(l.name)} <span class="meter${l.used >= 0.8 ? ' high' : ''}"><span style="width:${Math.round(l.used * 100)}%"></span></span> ${Math.round(l.used * 100)}%</span>`).join('')}</span>
     <span class="item"><span class="k">MCPs</span>${mcpOpen ? '' : `${count('connected')}/${status.mcps.length} active`}</span>
     ${mcpOpen ? '' : countBtn('failed') + ' ' + countBtn('needs auth')}
     <button class="linkish" data-state="${mcpOpen ? 'close' : 'all'}">${mcpOpen ? 'hide ▴' : 'all ▾'}</button>
