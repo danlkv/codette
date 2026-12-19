@@ -65,12 +65,12 @@ export class CodetteClient {
     return this.#session(sessionId).handle;
   }
 
-  async attach(sessionId) {
+  async attach(sessionId, { cwd = this.#cwd } = {}) {
     if (this.#sessions.has(sessionId) || this.#joining.has(sessionId)) throw new Error('Already attached');
     this.#joining.add(sessionId);
     try {
       await this.#connection.agent.request('session/resume', {
-        cwd: this.#cwd,
+        cwd,
         sessionId,
         replayFrom: { type: 'start' },
       });
@@ -93,6 +93,7 @@ export class CodetteClient {
     if (this.#sessions.has(id)) return this.#sessions.get(id);
     const view = new SessionView();
     const state = live('idle');
+    const notice = live(null);
     const transcript = live([]);
     const agent = this.#connection.agent;
     const active = () => {
@@ -104,6 +105,11 @@ export class CodetteClient {
       update(update) {
         if (update.sessionUpdate === 'replay_complete') session.replayed = true;
         view.apply(update);
+        if (update.sessionUpdate === 'notice')
+          notice.set([update.title, update.description].filter(Boolean).join(' '));
+        if (update.sessionUpdate === 'state_update' && update.stopReason === 'error') {
+          notice.set(update.error?.message ?? 'The agent stopped with an error.');
+        }
         if (update.sessionUpdate === 'state_update') state.set(update.state);
         if (update.messageId != null || update.toolCallId != null)
           transcript.set(Array.from(view.messages.values()));
@@ -113,6 +119,7 @@ export class CodetteClient {
         agentId: this.agentId,
         state,
         transcript,
+        notice,
         async prompt(text) {
           active();
           return agent.request('session/prompt', { sessionId: id, prompt: [{ type: 'text', text }] });

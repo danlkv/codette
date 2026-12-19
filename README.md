@@ -26,6 +26,40 @@ flowchart LR
 
 Run the server anywhere reachable from the public internet (a $5/mo VPS works). Run the host on the machine where you want Claude to do real work. Open the client in any browser to drive it.
 
+## Local headless CLI
+
+Use Node 22 or later. From the repository root, run `npm ci` and then
+`npm run cli -- --agent demo` for an offline session. Type `ask` to try a permission
+request. The demo only echoes text and prints a greeting when allowed.
+
+For a real agent, install the pinned adapters once with `npm ci --prefix adapters`.
+Sign in to the agent on this machine. Start a fresh session in a trusted workspace.
+
+```sh
+npm run cli -- --agent claude --cwd /path/to/project
+npm run cli -- --agent codex --cwd /path/to/project
+```
+
+The default is Claude in the repository directory. Messages use your agent account
+and can incur charges. Use `/pending` to inspect questions, `/answer 1 2` to select
+option 2 for request 1, `/cancel` to interrupt a turn and `/quit` to exit.
+
+### Share a session between two terminals
+
+In the first terminal, run `npm run cli -- --agent demo --listen work` and type
+`ask`. In a second terminal, run `npm run cli -- --mux unix:work`. Answer the
+question there. Both terminals show the result.
+
+`--mux` overrides `CODETTE_MUX`. The default, `local`, starts the mux and adapter.
+`unix:NAME` connects to the listening CLI under the same OS account. The listener
+owns the workspace and agent. Closing a guest leaves the session running.
+Closing the listener stops the adapter and disconnects the guests.
+
+Sharing is opt-in. Anyone with access to the socket in `~/.codette-sockets/`
+can prompt and approve tools. This mode uses local filesystem permissions.
+It does not use the web relay or attach to saved conversations.
+See [prototype limits](doc/acp-mux.implementation.md#running-the-prototype).
+
 ## Quick start
 
 **Server** (run on a VPS or any internet-reachable machine):
