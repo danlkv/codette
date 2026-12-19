@@ -106,14 +106,16 @@ function show(dashboard){
  return
  }
  $('content').innerHTML=`
- <details><summary class="flex"><span><i></i>Signed in</span><code>alhazen</code><small id="started" tabindex="0" data-exact="Started ${exact(started)}">Uptime 1d 3h</small><span>${services.length-failed.size} active MCPs · <span style="color:#e06c75">${failed.size} errors</span></span></summary>
+ <div class="flex" style="padding:10px 0 16px;flex-wrap:wrap"><span><i></i>Signed in as alhazen</span><div class="spacer"></div><small id="started" tabindex="0" data-exact="Started ${exact(started)}">Uptime 1d 3h</small></div>
+ <div style="border-top:1px solid var(--line);padding-top:14px"><div class="label">Usage limits</div> <div class="limits">${[['5-hour',64,'1h 20m',80],['Weekly',32,'3d 4h',4560]].map(([period,used,left,mins])=>`<div><div class="flex"><span>${period}</span><span class="spacer"></span>${used}% used</div><progress aria-label="${period} usage" max="100" value="${used}"></progress><small tabindex="0" data-exact="Resets ${exact(new Date(Date.now()+mins*60000))}">Resets in ${left}</small></div>`).join('')}</div>
+</div>
+ <details><summary class="flex"><span>${services.length-failed.size} active MCPs · <span style="color:#e06c75">${failed.size} errors</span></span></summary>
  <div class="flex" style="padding:0 16px 12px"><select id="status" aria-label="MCP status" onchange="filterServices($('query').value)"><option>All MCPs</option><option>Active</option><option>Errors</option></select><small id="matches"></small></div>
  <input id="query" type="search" aria-label="Search MCPs" placeholder="Search MCPs" oninput="filterServices(this.value)">
  <div id="services"></div></details>
- <div class="limits">${[['5-hour',64,'1h 20m',80],['Weekly',32,'3d 4h',4560]].map(([period,used,left,mins])=>`<div><div class="flex"><span>${period} limit</span><span class="spacer"></span>${used}% used</div><progress aria-label="${period} usage" max="100" value="${used}"></progress><small tabindex="0" data-exact="Resets ${exact(new Date(Date.now()+mins*60000))}">Resets in ${left}</small></div>`).join('')}</div>
  <details id="tasks"><summary class="flex"><span><i></i>Running</span><small>1 subagent · 1 program · 1 watch</small></summary>
  ${tasks.map(([kind,name,i,mins])=>`<button class="row" style="padding:12px 16px" onclick="expandChat(${i},chats[${i}][1]);$('chat${i}').scrollIntoView({block:'center'})"><span class="spacer">${name}<small>${kind} · <span style="color:${colors[i]}">${chats[i][1]}</span></small></span><time tabindex="0" data-exact="Started ${exact(new Date(Date.now()-mins*60000))}">${mins}m</time></button>`).join('')}</details>
- <div class="flex"><h2>Chat activity</h2><div class="spacer"></div>
+ <div class="flex" style="margin-top:24px;border-top:1px solid var(--line)"><h2>Chat activity</h2><div class="spacer"></div>
  <select aria-label="Timeline metric" id="metric" onchange="draw()"><option>User prompts</option><option>Agent messages</option><option>Git commits</option><option>Lines written</option></select>
  </div><small>Last year</small><div class="year" id="calendar"></div>
  <p><small id="week"></small> <button id="resetWeek" onclick="offset=0;draw()">Latest 7 days</button></p><div id="chart"></div><small id="hint" style="display:block;min-height:18px"></small>
