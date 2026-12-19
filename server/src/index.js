@@ -389,7 +389,8 @@ if (existsSync(hostDir)) {
   app.get('/host.tar.gz', tarballLimiter, (_req, res) => {
     try {
       const tar = execFileSync('tar', [
-        'czf', '-', '-C', appRoot, 'host', 'shared',
+        'czf', '-', '--exclude=node_modules', '-C', appRoot,
+        'host', 'shared', 'cli', 'adapters', 'package.json', 'package-lock.json',
       ], { maxBuffer: 10 * 1024 * 1024 });
       res.type('application/gzip').send(tar);
     } catch (e) {

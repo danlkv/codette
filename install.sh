@@ -54,7 +54,9 @@ else
 fi
 
 # 2. Install host dependencies
-(cd "$INSTALL_DIR/host" && npm ci --silent)
+for dir in "$INSTALL_DIR" "$INSTALL_DIR/host" "$INSTALL_DIR/adapters"; do
+  (cd "$dir" && npm ci --omit=dev --silent)
+done
 
 # 3. Write config.json with the server URL
 mkdir -p "$CONFIG_DIR"

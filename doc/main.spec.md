@@ -164,7 +164,7 @@ curl -fsSL https://your-server:3000/install.sh | sh
 
 The script:
 1. Clones the GitHub repo into `~/.local/share/codette/`
-2. Runs `npm install --prefix ~/.local/share/codette/host`
+2. Installs production dependencies for the root, host and adapters packages.
 3. Writes `~/.config/codette/config.json` with the server URL.
 4. Symlinks `~/.local/bin/codette` → `~/.local/share/codette/host/index.js`
 5. If `~/.local/bin` is not in `$PATH`, prints the `export PATH=…` line.

@@ -11,14 +11,16 @@ export class AcpMultiplexer {
   #formDevices = new WeakSet();
   #adapter;
   #cwd;
+  #agentId;
   #limit;
   #creating = 0;
   #early = new Map();
   #earlyBytes = 0;
 
-  constructor(target, { cwd, maxReplayBytes = 4 * 1024 * 1024 }) {
+  constructor(target, { cwd, agentId, maxReplayBytes = 4 * 1024 * 1024 }) {
     if (!cwd) throw new Error('A trusted workspace is required');
     this.#cwd = cwd;
+    this.#agentId = agentId;
     this.#limit = maxReplayBytes;
     this.#adapter = client()
       .onNotification('session/update', ({ params }) => this.#update(params))
@@ -46,6 +48,11 @@ export class AcpMultiplexer {
     return this.#adapter.close();
   }
 
+  // A standalone host can open a session before the first device subscribes.
+  createSession() {
+    return this.#create();
+  }
+
   // A binding for one authenticated device. Connect a stream or use the
   // SDK's in-memory client.connect(binding) in integration tests.
   device() {
@@ -68,7 +75,11 @@ export class AcpMultiplexer {
       .onRequest('initialize', ({ params }) => {
         if (params.capabilities?.elicitation?.form != null) this.#formDevices.add(device);
         else this.#formDevices.delete(device);
-        return { ...initialize, capabilities: { session: {} } };
+        return {
+          ...initialize,
+          capabilities: { session: {} },
+          ...(this.#agentId && { _meta: { 'codette/agentId': this.#agentId } }),
+        };
       })
       .onRequest('session/list', () => ({
         sessions: Array.from(this.#sessions.keys(), (sessionId) => ({ sessionId, cwd: this.#cwd })),
@@ -127,7 +138,7 @@ export class AcpMultiplexer {
         availableCommands: result.availableCommands,
       };
       this.#sessions.set(id, session);
-      if (!device.signal.aborted) session.devices.add(device);
+      if (device && !device.signal.aborted) session.devices.add(device);
       for (const event of this.#early.get(id) ?? []) this.#update(event);
       this.#early.delete(id);
       return result;

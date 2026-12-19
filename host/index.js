@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Danylo Lykov
 
+import { parseArgs } from 'node:util';
+import { serveSocket } from './socket.js';
 import { execSync, execFileSync } from 'child_process';
 import { createSpawnSession, createSdkSession, fetchSupportedModels } from './session.js';
 import { randomBytes } from 'crypto';
@@ -29,20 +31,98 @@ function loadCredentials() {
   return {};
 }
 
+if (process.argv[2] === 'chat') {
+  const { runChat, reportError } = await import('../cli/chat.js');
+  await runChat(process.argv.slice(3)).catch(reportError);
+  process.exit(process.exitCode ?? 0);
+}
+
 function parseCliFlags() {
-  const flags = {};
-  const args = process.argv.slice(2);
-  for (let i = 0; i < args.length; i++) {
-    if ((args[i] === '--server' || args[i] === '-s') && args[i + 1]) flags.server = args[++i];
-    else if ((args[i] === '--username' || args[i] === '-u') && args[i + 1]) flags.username = args[++i];
-    else if ((args[i] === '--password' || args[i] === '-p') && args[i + 1]) flags.password = args[++i];
-    else if (args[i] === '--backend' && args[i + 1]) flags.backend = args[++i];
-    else if (args[i] === '--permission-mode' && args[i + 1]) flags.permissionMode = args[++i];
+  try {
+    const { values, positionals } = parseArgs({
+      allowPositionals: true,
+      options: {
+        server: { type: 'string', short: 's' },
+        username: { type: 'string', short: 'u' },
+        password: { type: 'string', short: 'p' },
+        backend: { type: 'string' },
+        'permission-mode': { type: 'string' },
+        'no-dir-privacy': { type: 'boolean' },
+        local: { type: 'boolean' },
+        socket: { type: 'string' },
+        agent: { type: 'string' },
+        version: { type: 'boolean', short: 'v' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    });
+    if (positionals.length && !['login', 'update'].includes(positionals[0]))
+      throw new Error('Unknown command: ' + positionals[0]);
+    return { ...values, permissionMode: values['permission-mode'] };
+  } catch (error) {
+    console.error('codette:', error.message);
+    process.exit(1);
   }
-  return flags;
 }
 
 const _cli = parseCliFlags();
+async function startLocalChat() {
+  try {
+    return await serveSocket(_cli);
+  } catch (error) {
+    console.error('codette:', error.message);
+    process.exit(1);
+  }
+}
+
+// ── Version ──────────────────────────────────────────────────────────────────
+const HOST_VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
+
+if (_cli.version) {
+  process.stdout.write(`Codette host v${HOST_VERSION}\n`);
+  process.exit(0);
+}
+
+if (_cli.help) {
+  process.stdout.write(`Usage: codette [options]
+       codette chat [--socket NAME]  Join the local host
+       codette login            Register this host with the server
+       codette update           Pull latest source + reinstall dependencies
+
+Options:
+  --local               Serve terminal clients without a relay or login
+  --socket <name>       Name the local socket (default: current workspace)
+  --agent <name>        Local chat agent: claude (default), codex or demo
+  -s, --server <url>    Server WebSocket URL
+  -u, --username <name> Username shown in chat
+  -p, --password <pass> Password for web login
+  --backend <type>      Session backend: sdk (default) or spawn
+  --permission-mode <m> Permission mode (default: bypassPermissions)
+  --no-dir-privacy      Disable cwd-restriction on get_fs/get_file
+  -v, --version         Print version
+  -h, --help            Show this help
+
+Config precedence: CLI flags > env vars > ~/.config/codette/credentials.json > defaults
+
+Environment variables:
+  CODETTE_SERVER_URL    WebSocket server URL (default: ws://localhost:3000)
+  CODETTE_USERNAME      Username shown in chat (default: whoami)
+  CODETTE_PASSWORD      Password for web login (default: changeme)
+
+Legacy env vars also supported: SERVER_URL, CLIENT_USERNAME, CLIENT_PASSWORD
+`);
+  process.exit(0);
+}
+
+if (_cli.local && !['login', 'update'].includes(process.argv[2])) {
+  const close = await startLocalChat();
+  await new Promise(resolve => {
+    process.once('SIGINT', resolve);
+    process.once('SIGTERM', resolve);
+  });
+  await close();
+  process.exit(0);
+}
+
 const _creds = loadCredentials();
 // True iff the active CLIENT_PASSWORD will come from credentials.json (no
 // higher-precedence source provided one). Used to gate the banner line that
@@ -125,14 +205,6 @@ const encKeyReady = E2E_ENABLED
 const pendingChallenges = new Map(); // nonce → { username, ts }
 const HOST_START_TS = Math.floor(Date.now() / 1000); // min_iat for chat-JWT revocation
 
-// ── Version ──────────────────────────────────────────────────────────────────
-const HOST_VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
-
-if (process.argv.includes('--version') || process.argv.includes('-v')) {
-  process.stdout.write(`Codette host v${HOST_VERSION}\n`);
-  process.exit(0);
-}
-
 // ── Subcommands ──────────────────────────────────────────────────────────────
 if (process.argv[2] === 'update') {
   const installDir = join(homedir(), '.local', 'share', 'codette');
@@ -150,7 +222,9 @@ if (process.argv[2] === 'update') {
       execSync(`curl -fsSL "${httpUrl}/host.tar.gz" | tar xz -C "${installDir}" --strip-components=0`, { stdio: 'inherit' });
     }
     process.stdout.write('Installing dependencies...\n');
-    execSync('npm install', { cwd: join(installDir, 'host'), stdio: 'inherit' });
+    for (const dir of ['', 'host', 'adapters']) {
+      execFileSync('npm', ['ci', '--omit=dev'], { cwd: join(installDir, dir), stdio: 'inherit' });
+    }
     process.stdout.write('Update complete.\n');
   } catch (e) {
     process.stderr.write(`Update failed: ${e.message}\n`);
@@ -160,7 +234,7 @@ if (process.argv[2] === 'update') {
 }
 
 // --no-dir-privacy: disable cwd-restriction check on get_fs / get_file
-const NO_DIR_PRIVACY = process.argv.includes('--no-dir-privacy');
+const NO_DIR_PRIVACY = _cli['no-dir-privacy'];
 
 // ── login subcommand ──────────────────────────────────────────────────────────
 if (process.argv[2] === 'login') {
@@ -173,33 +247,6 @@ if (process.argv[2] === 'login') {
     process.stderr.write(`Login failed: ${e.message}\n`);
     process.exit(1);
   }
-}
-
-if (process.argv.includes('--help') || process.argv.includes('-h')) {
-  process.stdout.write(`Usage: codette [options]
-       codette login            Register this host with the server
-       codette update           Pull latest source + reinstall dependencies
-
-Options:
-  -s, --server <url>    Server WebSocket URL
-  -u, --username <name> Username shown in chat
-  -p, --password <pass> Password for web login
-  --backend <type>      Session backend: sdk (default) or spawn
-  --permission-mode <m> Permission mode (default: bypassPermissions)
-  --no-dir-privacy      Disable cwd-restriction on get_fs/get_file
-  -v, --version         Print version
-  -h, --help            Show this help
-
-Config precedence: CLI flags > env vars > ~/.config/codette/credentials.json > defaults
-
-Environment variables:
-  CODETTE_SERVER_URL    WebSocket server URL (default: ws://localhost:3000)
-  CODETTE_USERNAME      Username shown in chat (default: whoami)
-  CODETTE_PASSWORD      Password for web login (default: changeme)
-
-Legacy env vars also supported: SERVER_URL, CLIENT_USERNAME, CLIENT_PASSWORD
-`);
-  process.exit(0);
 }
 
 if (!_creds.username && !_cli.username && !process.env.CODETTE_USERNAME && !process.env.CLIENT_USERNAME) {
@@ -959,13 +1006,16 @@ async function handleServerMessage(data) {
     }
 }
 
+const closeLocalChat = typeof process.getuid === 'function' || _cli.socket !== undefined
+  ? await startLocalChat() : undefined;
+
 serverTransport = new HostServerTransport({
   createUrl: createServerUrl,
   onOpen: handleServerOpen,
   onMessage: handleServerMessage,
   onTakenOver: () => {
     log('error', 'this host was taken over by another host connection using the same key (another codette instance?) — exiting');
-    process.exit(1);
+    void shutdown(1);
   },
   log,
 });
@@ -973,10 +1023,11 @@ serverTransport = new HostServerTransport({
 serverTransport.start();
 
 // ── Graceful shutdown ─────────────────────────────────────────────────────────
-function shutdown() {
+async function shutdown(code) {
   serverTransport.stop();
   for (const [, session] of agents) session.stop();
-  process.exit(0);
+  await closeLocalChat?.();
+  process.exit(code);
 }
-process.on('SIGTERM', shutdown);
-process.on('SIGINT',  shutdown);
+process.once('SIGTERM', () => shutdown(0));
+process.once('SIGINT', () => shutdown(0));

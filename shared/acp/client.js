@@ -55,6 +55,7 @@ export class CodetteClient {
       this.disconnect();
       throw new Error('Expected ACP v2 session support');
     }
+    this.agentId ??= result._meta?.['codette/agentId'];
     return this;
   }
 

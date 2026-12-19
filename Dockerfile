@@ -18,6 +18,9 @@ RUN npm ci --omit=dev
 COPY server/ ./
 COPY shared/ /app/shared/
 COPY host/ /app/host/
+COPY cli/ /app/cli/
+COPY adapters/ /app/adapters/
+COPY package*.json /app/
 COPY install.sh /app/install.sh
 # Copy the committed template plus any operator overlay (e.g. oidc-providers.deploy.jsonc)
 # present in the build context. Prod points CODETTE_OIDC_PROVIDERS_FILE at the overlay.

@@ -12,7 +12,7 @@
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -167,9 +167,9 @@ test('invalid proof is rejected at the upgrade with HTTP 401', async () => {
 
 // ── Host-process behavior ─────────────────────────────────────────────────────
 
-function spawnHostProcess(hostDataDir) {
+function spawnHostProcess(hostDataDir, args = []) {
   const proc = spawn(process.execPath,
-    [join(__dirname, '../../host/index.js')], {
+    [join(__dirname, '../../host/index.js'), ...args], {
     env: {
       // Minimal env: no HOME → no real ~/.config/codette/credentials.json
       PATH: process.env.PATH,
@@ -207,6 +207,25 @@ function spawnHostProcess(hostDataDir) {
   };
 }
 
+test('a relay-connected host also serves a named local chat', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'codette-both-'));
+  writeFileSync(join(home, 'host-key.pem'), keyPem, { mode: 0o600 });
+  const host = spawnHostProcess(home, ['--socket', 'work', '--agent', 'demo']);
+  try {
+    await host.waitFor('host connected to server');
+    const output = execFileSync(process.execPath, [
+      join(__dirname, '../../host/index.js'), 'chat', '--socket', 'work',
+    ], { env: { PATH: process.env.PATH, HOME: home }, input: '/status\n/quit\n', encoding: 'utf8', timeout: 6000 });
+    assert.match(output, /demo · idle/);
+    assert.equal(host.proc.exitCode, null);
+    host.proc.kill('SIGTERM');
+    assert.deepEqual(await host.waitExit(), { exited: true, code: 0 });
+  } finally {
+    host.proc.kill('SIGKILL');
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('evicted host process reports takeover and does not reconnect', async () => {
   const hostDataDir = mkdtempSync(join(tmpdir(), 'codette-hostdata-'));
   writeFileSync(join(hostDataDir, 'host-key.pem'), keyPem, { mode: 0o600 });
@@ -216,7 +235,8 @@ test('evicted host process reports takeover and does not reconnect', async () =>
   try {
     await host1.waitFor('host connected to server');
 
-    const h2 = spawnHostProcess(hostDataDir);
+    // The two hosts share a relay identity but need distinct local sockets.
+    const h2 = spawnHostProcess(hostDataDir, ['--socket', 'replacement']);
     host2.proc = h2.proc;
     await h2.waitFor('host connected to server');
 

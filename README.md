@@ -26,43 +26,46 @@ flowchart LR
 
 Run the server anywhere reachable from the public internet (a $5/mo VPS works). Run the host on the machine where you want Claude to do real work. Open the client in any browser to drive it.
 
-## Local headless CLI
+## Local chat
 
-Use Node 22 or later. From the repository root, run `npm ci` and then
-`npm run cli -- --agent demo` for an offline session. Type `ask` to try a permission
-request or `question` to try a form. Other messages echo back.
+Run `codette --local` in a trusted workspace. In a second terminal, run
+`codette chat` in the same directory. The host starts Claude on the first
+connection. You can exit every chat with `/quit` and rejoin while the host
+keeps running. Ctrl+C in the host terminal ends the session.
 
-For a real agent, install the pinned adapters once with `npm ci --prefix adapters`.
-Sign in to the agent on this machine. Start a fresh session in a trusted workspace.
+| Host command | Join from another terminal | Relay |
+|---|---|---|
+| `codette --local` | `codette chat` in the same workspace | Off |
+| `codette --local --socket work` | `codette chat --socket work` from any directory | Off |
+| `codette` | `codette chat` in the same workspace | On |
+| `codette --socket work` | `codette chat --socket work` from any directory | On |
 
-```sh
-npm run cli -- --agent claude --cwd /path/to/project
-npm run cli -- --agent codex --cwd /path/to/project
-```
+The relay still serves browser sessions through the existing protocol. Terminal
+clients share one ACP session per host. The browser cannot join that session yet.
 
-The default is Claude in the repository directory. Messages use your agent account
-and can incur charges. Use `/pending` to inspect questions, `/answer 1 2` to select
-option 2 for request 1, `/cancel` to interrupt a turn and `/quit` to exit.
+Local chat requires Unix and Node 22 or later. The host uses a hash of the
+workspace’s canonical path for automatic discovery. Named sockets live at
+`~/.codette-sockets/NAME.sock`. Processes under the same OS account can join,
+prompt and approve tools. Local chat works without a Codette login.
 
-Claude’s `AskUserQuestion` appears as a form. Follow the numbered choices, use
-`/answer 1 1,3` for multiple selections or `/answer 1 other your text` for a
-custom answer. For several questions, answer each in turn on the same terminal.
-Only the complete form is sent. Use `/decline 1` to skip the form.
+Use `--agent codex` or `--agent claude` on the host to choose the terminal
+agent. Sign in to that agent on this machine. Prompts can incur charges.
+For an offline demo, run `codette --local --agent demo`, join with `codette chat`
+and type `ask` for a permission or `question` for a form.
 
-### Share a session between two terminals
+Use `/pending` to inspect questions, `/answer 1 2` to select option 2 for
+request 1 and `/cancel` to interrupt a turn. Claude’s `AskUserQuestion` appears
+as a form. Use `/answer 1 1,3` for multiple selections, `/answer 1 other your text`
+for a custom answer or `/decline 1` to skip the form. Complete a multi-question
+form on one terminal. Only the complete answer is sent.
 
-In the first terminal, run `npm run cli -- --agent demo --listen work` and type
-`ask`. In a second terminal, run `npm run cli -- --mux unix:work`. Answer the
-question there. Both terminals show the result.
+### Run from a checkout
 
-`--mux` overrides `CODETTE_MUX`. The default, `local`, starts the mux and adapter.
-`unix:NAME` connects to the listening CLI under the same OS account. The listener
-owns the workspace and agent. Closing a guest leaves the session running.
-Closing the listener stops the adapter and disconnects the guests.
-
-Sharing is opt-in. Anyone with access to the socket in `~/.codette-sockets/`
-can prompt and approve tools. This mode uses local filesystem permissions.
-It does not use the web relay or attach to saved conversations.
+Run `npm ci`, `npm ci --prefix host` and `npm ci --prefix adapters` once. Use
+`./host/index.js` in place of `codette` to run this checkout. For a one-terminal
+development session, `npm run cli -- --agent demo` embeds the mux and stops it
+on exit. That development command also accepts `--mux unix:work` or
+`CODETTE_MUX=unix:work` to join a named host.
 See [prototype limits](doc/acp-mux.implementation.md#running-the-prototype).
 
 ## Quick start
@@ -76,15 +79,17 @@ cd server && npm install && node src/index.js
 **Host** (run on the machine where Claude runs):
 
 ```sh
-./install.sh   # interactive setup, writes run.sh, optionally installs systemd service
-./run.sh
+./install.sh
+codette login
+codette
 ```
 
 Or manually:
 
 ```sh
-cd host && npm install
-CLIENT_USERNAME=you CLIENT_PASSWORD=pass HOST_KEY=secret SERVER_URL=wss://yourserver node index.js
+npm ci && npm ci --prefix host && npm ci --prefix adapters
+./host/index.js login --server wss://yourserver
+./host/index.js --server wss://yourserver
 ```
 
 **Client** — the server serves the pre-built client from `client/dist/`. To rebuild:

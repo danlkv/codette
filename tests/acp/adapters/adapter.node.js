@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test } from 'node:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { terminal } from '../terminal.js';
 import assert from 'node:assert/strict';
 import { client } from '@agentclientprotocol/sdk/experimental/v2';
 import { initialize } from '../../../shared/acp/session.js';
@@ -66,3 +70,21 @@ test(
     }
   },
 );
+
+test('concurrent chats open one Claude session and can both leave', { timeout: 20000 }, async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'codette-chats-'));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 5 }));
+  const host = terminal(t, home, ['--local']);
+  await host.wait('Local chat ready');
+  const joinChat = async () => {
+    const chat = terminal(t, home, ['chat']);
+    await chat.wait('/pending');
+    const output = await chat.quit();
+    assert.match(output, /claude · .* · session /);
+    return output.match(/ · session (\S+)/)[1];
+  };
+  const [first, second] = await Promise.all([joinChat(), joinChat()]);
+  assert.equal(second, first);
+  assert.equal(await joinChat(), first);
+  await host.stop();
+});
