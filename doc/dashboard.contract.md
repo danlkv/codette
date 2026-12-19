@@ -190,10 +190,18 @@ shown window and for chats the client asks for by id.
 Source: Agent SDK `Query` methods `accountInfo()`, `mcpServerStatus()`,
 `usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true })`.
 Limit names: `five_hour` → `5h`, `seven_day` → `week`, other windows keep their key.
+Inputs have the SDK shapes: `account` = `AccountInfo`; `mcps` = `McpServerStatus[]`
+(`name`, `status`, `error`); `usage` = `{ rate_limits_available, rate_limits: { <window>:
+{ utilization /* 0–100 */, resets_at /* ISO string */ } } }`. `rate_limits_available:
+false` or `rate_limits: null` → `limits: null`.
 Entries without `utilization` or `resets_at` are skipped; no entries left → `limits: null`.
+`limits` keep the SDK's key order; `resetsAt` is epoch ms. MCP `error` is null when absent.
+A failed SDK call gives null `account`, `[]` for `mcps`, null `usage`. Re-polling asks only
+`mcpServerStatus`.
 `used` = `utilization / 100`. MCP `needs-auth` → `needs auth`; while any server is
 `pending`, the status is asked again (every 0.5 s, up to 10 s).
-`login.ok` = account has `email` or `apiProvider`; `label` = that value, else `not logged in`.
+`login.ok` = account has `email` or `apiProvider`; `label` = `email`, else `apiProvider`, else
+`not logged in`.
 Code: `host/dashboard/status.js` exports `toHarnessStatus({ hostStartedAt, account, mcps,
 usage })` (pure) and `fetchHarnessStatus({ hostStartedAt, queryFn, waitMs, stepMs })`.
 
