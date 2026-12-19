@@ -3,7 +3,8 @@
 
 // ── Pushes filter ────────────────────────────────────────────────────────────
 // `git push` and `glab mr create --fill|--push` in shell commands; git's status
-// rows in the tool result confirm the outcome. Rules: dashboard.spec.md,
+// rows in the tool result confirm the outcome when the push is the call's only
+// command besides leading `cd`s. Rules: dashboard.spec.md,
 // "Push findings". Git config is never read, so implicit remotes stay null.
 
 import { parseShell } from '../shell.js';
@@ -105,11 +106,14 @@ function analyze(items) {
   for (const it of items) {
     if (it.kind === 'tool_call' && it.op.type === 'shell') {
       const found = [];
-      for (const { argv, dir } of parseShell(it.op.command, it.cwd).commands) {
+      const { commands, skipped } = parseShell(it.op.command, it.cwd);
+      for (const { argv, dir } of commands) {
         const pushes = argv[0] === 'git' ? gitPush(argv, dir) : argv[0] === 'glab' ? glabPush(argv, dir) : [];
         found.push(...pushes.map(p => ({ line: it.source.line, timestamp: it.timestamp, ...p })));
       }
-      if (found.length) byCall.set(it.callId, found);
+      // The output is the push's own only when the push is the last command and all others are `cd`.
+      const attributable = !skipped && commands.slice(0, -1).every(c => c.argv[0] === 'cd');
+      if (found.length && attributable) byCall.set(it.callId, found);
       out.push(...found);
     } else if (it.kind === 'tool_result' && byCall.has(it.callId)) {
       const found = byCall.get(it.callId);

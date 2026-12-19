@@ -53,7 +53,7 @@ export function summarize(items, { id, harness, home, now }) {
     title: named ?? firstPrompt?.text.slice(0, 80) ?? '',
     startedAt: times[0] ?? null,
     lastAt,
-    prompts: found.prompts.map(p => p.timestamp),
+    prompts: found.prompts.map(p => p.timestamp).filter(t => t != null),  // as counted by activity()
     files: found.files,
     pushes: found.pushes,
     tasks: found.tasks,

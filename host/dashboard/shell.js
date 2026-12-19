@@ -6,7 +6,9 @@
 // working directory of each. Never runs anything. Anything it does not
 // understand yields no Command for that part (see dashboard.spec.md).
 //
-//   parseShell(command, dir) → { commands: [{ argv, dir, redirects, heredoc }] }
+//   parseShell(command, dir) → { commands: [{ argv, dir, redirects, heredoc }], skipped }
+// `skipped` counts the parts that gave no Command (assignments, unsupported or
+// unparsed syntax), so a caller can tell whether `commands` is the whole line.
 
 import { joinPath } from './resolve.js';
 
@@ -65,100 +67,105 @@ function tokenize(s) {
     pending = [];
   };
 
-  while (i < s.length) {
-    const c = s[i];
-    if (c === ' ' || c === '\t') { i++; continue; }
-    if (c === '\\' && s[i + 1] === '\n') { i += 2; continue; }
-    if (c === '\n') { toks.push({ t: 'op', v: '\n' }); i++; readHeredocs(); continue; }
-    if (c === '#') { while (i < s.length && s[i] !== '\n') i++; continue; }
-    if ((c === '<' || c === '>') && s[i + 1] === '(') {  // process substitution
-      i = skipBalanced(s, i + 2, '(', ')');
-      toks.push({ t: 'word', v: '', quoted: false, bad: true });
-      continue;
-    }
-    const op = OPS.find(o => s.startsWith(o, i));
-    if (op === '((') {  // arithmetic command: skipped whole
-      i = skipBalanced(s, i + 2, '(', ')');
-      if (s[i] !== ')') throw new Unsupported('arithmetic');
-      i++;
-      toks.push({ t: 'op', v: op });
-      continue;
-    }
-    if (op) {
-      i += op.length;
-      const tok = REDIRS.has(op) ? { t: 'redir', v: op } : { t: 'op', v: op };
-      toks.push(tok);
-      if (op === '<<' || op === '<<-') wantDelim = tok;
-      continue;
-    }
-
-    let v = '', quoted = false, bad = false, plain = true;
-    while (i < s.length && !META.includes(s[i])) {
-      const ch = s[i];
-      if (ch === '\\') {
-        if (s[i + 1] !== '\n') v += s[i + 1] ?? '';
-        i += 2; quoted = true; plain = false;
-      } else if (ch === "'") {
-        const end = s.indexOf("'", i + 1);
-        if (end < 0) throw new Unsupported('unterminated quote');
-        v += s.slice(i + 1, end); i = end + 1; quoted = true; plain = false;
-      } else if (ch === '"') {
-        quoted = true; plain = false; i++;
-        while (s[i] !== '"') {
-          if (i >= s.length) throw new Unsupported('unterminated quote');
-          if (s[i] === '\\' && '$`"\\\n'.includes(s[i + 1])) { if (s[i + 1] !== '\n') v += s[i + 1]; i += 2; }
-          else if (s.startsWith('$(', i)) { bad = true; i = skipBalanced(s, i + 2, '(', ')'); }
-          else if (s[i] === '`') { bad = true; i = skipTo(s, i + 1, '`'); }
-          else v += s[i++];
-        }
-        i++;
-      } else if (s.startsWith('$(', i)) { bad = true; plain = false; i = skipBalanced(s, i + 2, '(', ')'); }
-      else if (ch === '`') { bad = true; plain = false; i = skipTo(s, i + 1, '`'); }
-      else if (s.startsWith("$'", i)) { bad = true; plain = false; i = skipTo(s, i + 2, "'"); }
-      else if (s.startsWith('${', i)) { const end = skipBalanced(s, i + 2, '{', '}'); v += s.slice(i, end); i = end; plain = false; }
-      else { v += ch; i++; if (!/\d/.test(ch)) plain = false; }
-    }
-    // `2>file`: a bare number right before a redirection is its fd, not a word.
-    if (plain && (s[i] === '<' || s[i] === '>')) continue;
-    const word = { t: 'word', v, quoted, bad };
-    toks.push(word);
-    if (wantDelim) { pending.push({ tok: wantDelim, delim: v, strip: wantDelim.v === '<<-' }); wantDelim = null; }
+  try { readTokens(); } catch (e) {
+    if (!(e instanceof Unsupported)) throw e;
+    toks.push({ t: 'word', v: '', quoted: false, bad: true });  // drops the command it ends
+    i = s.length;
   }
   readHeredocs();
   toks.push({ t: 'eof' });
   return toks;
+
+  function readTokens() {
+    while (i < s.length) {
+      const c = s[i];
+      if (c === ' ' || c === '\t') { i++; continue; }
+      if (c === '\\' && s[i + 1] === '\n') { i += 2; continue; }
+      if (c === '\n') { toks.push({ t: 'op', v: '\n' }); i++; readHeredocs(); continue; }
+      if (c === '#') { while (i < s.length && s[i] !== '\n') i++; continue; }
+      if ((c === '<' || c === '>') && s[i + 1] === '(') {  // process substitution
+        i = skipBalanced(s, i + 2, '(', ')');
+        toks.push({ t: 'word', v: '', quoted: false, bad: true });
+        continue;
+      }
+      const op = OPS.find(o => s.startsWith(o, i));
+      if (op === '((') {  // arithmetic command: skipped whole
+        i = skipBalanced(s, i + 2, '(', ')');
+        if (s[i] !== ')') throw new Unsupported('arithmetic');
+        i++;
+        toks.push({ t: 'op', v: op });
+        continue;
+      }
+      if (op) {
+        i += op.length;
+        const tok = REDIRS.has(op) ? { t: 'redir', v: op } : { t: 'op', v: op };
+        toks.push(tok);
+        if (op === '<<' || op === '<<-') wantDelim = tok;
+        continue;
+      }
+
+      let v = '', quoted = false, bad = false, plain = true;
+      while (i < s.length && !META.includes(s[i])) {
+        const ch = s[i];
+        if (ch === '\\') {
+          if (s[i + 1] !== '\n') v += s[i + 1] ?? '';
+          i += 2; quoted = true; plain = false;
+        } else if (ch === "'") {
+          const end = s.indexOf("'", i + 1);
+          if (end < 0) throw new Unsupported('unterminated quote');
+          v += s.slice(i + 1, end); i = end + 1; quoted = true; plain = false;
+        } else if (ch === '"') {
+          quoted = true; plain = false; i++;
+          while (s[i] !== '"') {
+            if (i >= s.length) throw new Unsupported('unterminated quote');
+            if (s[i] === '\\' && '$`"\\\n'.includes(s[i + 1])) { if (s[i + 1] !== '\n') v += s[i + 1]; i += 2; }
+            else if (s.startsWith('$(', i)) { bad = true; i = skipBalanced(s, i + 2, '(', ')'); }
+            else if (s[i] === '`') { bad = true; i = skipTo(s, i + 1, '`'); }
+            else v += s[i++];
+          }
+          i++;
+        } else if (s.startsWith('$(', i)) { bad = true; plain = false; i = skipBalanced(s, i + 2, '(', ')'); }
+        else if (ch === '`') { bad = true; plain = false; i = skipTo(s, i + 1, '`'); }
+        else if (s.startsWith("$'", i)) { bad = true; plain = false; i = skipTo(s, i + 2, "'"); }
+        else if (s.startsWith('${', i)) { const end = skipBalanced(s, i + 2, '{', '}'); v += s.slice(i, end); i = end; plain = false; }
+        else { v += ch; i++; if (!/\d/.test(ch)) plain = false; }
+      }
+      // `2>file`: a bare number right before a redirection is its fd, not a word.
+      if (plain && (s[i] === '<' || s[i] === '>')) continue;
+      const word = { t: 'word', v, quoted, bad };
+      toks.push(word);
+      if (wantDelim) { pending.push({ tok: wantDelim, delim: v, strip: wantDelim.v === '<<-' }); wantDelim = null; }
+    }
+  }
 }
 
-const merge = (a, b) => ({ cur: a.cur === b.cur ? a.cur : null, prev: a.prev === b.prev ? a.prev : null });
+// Directory state. Once `cur` is unknown, `cd -` cannot recover it either.
+const state = (cur, prev) => (cur == null ? UNKNOWN : { cur, prev });
+const merge = (a, b) => state(a.cur === b.cur ? a.cur : null, a.prev === b.prev ? a.prev : null);
 
 function cd(st, args) {
   let k = 0;
   while (/^-[LPe@]+$/.test(args[k] ?? '')) k++;
   if (args[k] === '--') k++;
   const t = args[k];
-  if (t === undefined) return { cur: '~', prev: st.cur };
-  if (t === '-') return { cur: st.prev, prev: st.cur };
-  if (/[*?[$`]/.test(t) || /^~[^/]/.test(t)) return { cur: null, prev: st.cur };
+  if (t === undefined) return state('~', st.cur);
+  if (t === '-') return state(st.prev, st.cur);
+  if (/[*?[$`]/.test(t) || /^~[^/]/.test(t)) return UNKNOWN;
   const absolute = /^(\/|~(\/|$))/.test(t);
-  return { cur: absolute || st.cur != null ? joinPath(st.cur, t) : null, prev: st.cur };
+  return state(absolute || st.cur != null ? joinPath(st.cur, t) : null, st.cur);
 }
 
 export function parseShell(text, dir) {
   const commands = [];
-  let toks;
-  try { toks = tokenize(String(text ?? '')); } catch (e) {
-    if (e instanceof Unsupported) return { commands };
-    throw e;
-  }
-  let pos = 0, depth = 0, tainted = false;
+  let skipped = 0;
+  const toks = tokenize(String(text ?? ''));
+  let pos = 0, depth = 0;
   const end = toks.length - 1;
   const peek = () => toks[pos];
   const isOp = v => toks[pos].t === 'op' && toks[pos].v === v;
   const isWord = v => toks[pos].t === 'word' && !toks[pos].quoted && toks[pos].v === v;
   const skipNl = () => { while (isOp('\n')) pos++; };
-  const abort = () => { pos = end; };
-  // A directory change inside if/for/while makes the directory after it unknown.
-  const change = next => { if (depth > 0) tainted = true; return next; };
+  const abort = () => { if (pos < end) skipped++; pos = end; };
 
   function list(st, close) {
     for (;;) {
@@ -190,7 +197,7 @@ export function parseShell(text, dir) {
   }
 
   function command(st) {
-    if (isOp('((')) { pos++; return st; }
+    if (isOp('((')) { pos++; skipped++; return st; }
     if (!isOp('(')) return simple(st);
     pos++;
     list(st, ')');
@@ -206,23 +213,26 @@ export function parseShell(text, dir) {
       else if (peek().t === 'word' && !peek().quoted && PREFIX_KEYWORDS.has(peek().v)) pos++;
       else if (isWord('fi') || isWord('done')) {
         pos++;
-        if (depth > 0 && --depth === 0 && tainted) { tainted = false; st = UNKNOWN; }
+        if (depth > 0 && --depth === 0) st = UNKNOWN;  // the body may have changed it
       } else break;
     }
     if (isWord('for') || isWord('select')) {  // loop header is not a command
       depth++;
       while (peek().t === 'word') pos++;
+      skipped++;
       return st;
     }
     if (isWord('[[')) {
+      skipped++;
       while (pos < end && !isWord(']]')) pos++;
       if (pos < end) pos++;
       return st;
     }
     if (isWord('case')) {
+      skipped++;
       while (pos < end && !isWord('esac')) pos++;
       if (pos < end) pos++;
-      return change(UNKNOWN);
+      return UNKNOWN;
     }
     if (isWord('function')) { abort(); return st; }
 
@@ -245,17 +255,18 @@ export function parseShell(text, dir) {
     let k = 0;
     while (k < words.length && !words[k].quoted && /^[A-Za-z_]\w*=/.test(words[k].v)) k++;
     const cmdWords = words.slice(k);
-    if (!cmdWords.length && !redirects.length && heredoc === null) return st;
+    if (!cmdWords.length && !redirects.length && heredoc === null) { if (words.length) skipped++; return st; }
     const argv = cmdWords.map(w => w.v);
     if (bad || cmdWords.some(w => w.bad)) {
-      return !cmdWords.length || cmdWords[0].bad || DIR_CHANGERS.has(argv[0]) ? change(UNKNOWN) : st;
+      skipped++;
+      return !cmdWords.length || cmdWords[0].bad || DIR_CHANGERS.has(argv[0]) ? UNKNOWN : st;
     }
     commands.push({ argv, dir: depth > 0 ? null : st.cur, redirects, heredoc });
-    if (argv[0] === 'cd') return change(cd(st, argv.slice(1)));
-    if (DIR_CHANGERS.has(argv[0])) return change(UNKNOWN);
+    if (argv[0] === 'cd') return cd(st, argv.slice(1));
+    if (DIR_CHANGERS.has(argv[0])) return UNKNOWN;
     return st;
   }
 
   list({ cur: dir ?? null, prev: null }, null);
-  return { commands };
+  return { commands, skipped };
 }

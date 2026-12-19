@@ -8,18 +8,27 @@
 const FILE_OPS = { Read: 'read', Edit: 'update', MultiEdit: 'update', NotebookEdit: 'update', Write: 'write' };
 const TASK_KINDS = { Agent: 'subagent', Task: 'subagent', Monitor: 'watch' };
 
-function opOf(name, input = {}) {
-  if (name === 'Bash') return { type: 'shell', command: input.command ?? '', background: !!input.run_in_background };
-  if (FILE_OPS[name]) return { type: 'file', path: input.file_path ?? input.notebook_path ?? null, operation: FILE_OPS[name] };
-  if (TASK_KINDS[name]) return { type: 'task', kind: TASK_KINDS[name], label: input.description ?? null };
-  if (name === 'TaskStop') return { type: 'stop_task', taskId: input.task_id ?? null };
+// Transcripts are untrusted JSON: any field may have any type.
+const str = v => (typeof v === 'string' ? v : '');
+const strOrNull = v => (typeof v === 'string' ? v : null);
+const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const own = (table, key) => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : undefined);
+
+function opOf(name, input) {
+  if (!isObject(input)) input = {};
+  if (name === 'Bash') return { type: 'shell', command: str(input.command), background: !!input.run_in_background };
+  if (own(FILE_OPS, name)) {
+    return { type: 'file', path: strOrNull(input.file_path) ?? strOrNull(input.notebook_path), operation: FILE_OPS[name] };
+  }
+  if (own(TASK_KINDS, name)) return { type: 'task', kind: TASK_KINDS[name], label: strOrNull(input.description) };
+  if (name === 'TaskStop') return { type: 'stop_task', taskId: strOrNull(input.task_id) };
   return { type: 'none' };
 }
 
 function outputText(content) {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
-  return content.filter(b => b?.type === 'text').map(b => b.text).join('\n');
+  return content.filter(b => b?.type === 'text').map(b => str(b.text)).join('\n');
 }
 
 const taskIdIn = text => text.match(/\(task (\w+)|with ID: (\w+)|agentId: (\w+)/)?.slice(1).find(Boolean) ?? null;
@@ -37,47 +46,48 @@ function userMessage(text, ev, base) {
   if (isNotification(text)) {
     item.meta = true;
     item.notification = notification(text);
-  } else if (text.startsWith('<')) item.meta = true;
+  } else if (text.startsWith('<') || text.startsWith('[Request interrupted')) item.meta = true;
   return item;
 }
 
 function blockItem(block, ev, base) {
   const role = ev.type;
-  switch (block?.type) {
+  const type = isObject(block) ? strOrNull(block.type) : null;
+  switch (type) {
     case 'text':
-      return role === 'user' ? userMessage(block.text ?? '', ev, base)
-        : { ...base, kind: 'message', role, text: block.text ?? '', reasoning: false };
+      return role === 'user' ? userMessage(str(block.text), ev, base)
+        : { ...base, kind: 'message', role, text: str(block.text), reasoning: false };
     case 'thinking':
-      if (role === 'assistant') return { ...base, kind: 'message', role, text: block.thinking ?? '', reasoning: true };
+      if (role === 'assistant') return { ...base, kind: 'message', role, text: str(block.thinking), reasoning: true };
       break;
     case 'tool_use':
       if (role === 'assistant') {
-        return { ...base, kind: 'tool_call', callId: block.id ?? null, name: block.name ?? null,
-          input: block.input ?? null, op: opOf(block.name, block.input ?? {}) };
+        return { ...base, kind: 'tool_call', callId: strOrNull(block.id), name: strOrNull(block.name),
+          input: block.input ?? null, op: opOf(block.name, block.input) };
       }
       break;
     case 'tool_result':
       if (role === 'user') {
         const output = outputText(block.content);
         const files = ev.toolUseResult?.bashEditDiff?.files;
-        return { ...base, kind: 'tool_result', callId: block.tool_use_id ?? null, output,
+        return { ...base, kind: 'tool_result', callId: strOrNull(block.tool_use_id), output,
           isError: !!block.is_error, extra: ev.toolUseResult ?? null,
           // A synchronous subagent also prints its agentId, but has already finished.
           taskId: ev.toolUseResult?.status === 'completed' ? null : taskIdIn(output),
-          changedFiles: Array.isArray(files) ? files.map(f => f.filePath) : null };
+          changedFiles: Array.isArray(files) ? files.map(f => f?.filePath).filter(f => typeof f === 'string') : null };
       }
       break;
   }
-  return { ...base, kind: 'other', type: block?.type ?? 'invalid' };
+  return { ...base, kind: 'other', type: type ?? 'invalid' };
 }
 
 function eventItems(ev, base) {
-  if (ev.type === 'ai-title') return [{ ...base, kind: 'other', type: 'ai-title', text: ev.aiTitle ?? '' }];
-  if (ev.type === 'custom-title') return [{ ...base, kind: 'other', type: 'custom-title', text: ev.customTitle ?? '' }];
+  if (ev.type === 'ai-title') return [{ ...base, kind: 'other', type: 'ai-title', text: str(ev.aiTitle) }];
+  if (ev.type === 'custom-title') return [{ ...base, kind: 'other', type: 'custom-title', text: str(ev.customTitle) }];
   if (ev.type === 'queue-operation' && ev.operation === 'enqueue' && isNotification(ev.content)) {
     return [{ ...base, kind: 'other', type: ev.type, notification: notification(ev.content) }];
   }
-  if (ev.type !== 'user' && ev.type !== 'assistant') return [{ ...base, kind: 'other', type: ev.type ?? 'invalid' }];
+  if (ev.type !== 'user' && ev.type !== 'assistant') return [{ ...base, kind: 'other', type: strOrNull(ev.type) ?? 'invalid' }];
   const content = ev.message?.content;
   if (typeof content === 'string') {
     return [ev.type === 'user' ? userMessage(content, ev, base)
@@ -94,12 +104,12 @@ function read(text) {
     const source = { line: i + 1, raw };
     let ev;
     try { ev = JSON.parse(raw); } catch { ev = null; }
-    if (!ev || typeof ev !== 'object' || Array.isArray(ev)) {
+    if (!isObject(ev)) {
       items.push({ kind: 'other', type: 'invalid', timestamp: null, cwd: null, sidechain: false, meta: false, source });
       return;
     }
-    const ts = Date.parse(ev.timestamp);
-    const base = { timestamp: Number.isNaN(ts) ? null : ts, cwd: ev.cwd ?? null,
+    const ts = typeof ev.timestamp === 'string' ? Date.parse(ev.timestamp) : NaN;
+    const base = { timestamp: Number.isNaN(ts) ? null : ts, cwd: strOrNull(ev.cwd),
       sidechain: !!ev.isSidechain, meta: !!ev.isMeta, source };
     items.push(...eventItems(ev, base));
   });

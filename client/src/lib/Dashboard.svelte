@@ -10,7 +10,7 @@
   import ChatList from './dashboard/ChatList.svelte';
   import RelTime from './dashboard/RelTime.svelte';
   import {
-    assignColors, activitySpans, weekEdges, chatIndex, groupByCwd, runningTasks, slotColor, TASK_KIND,
+    assignColors, activitySpans, weekEdges, addRange, rangeCovered, chatIndex, groupByCwd, runningTasks, slotColor, TASK_KIND,
   } from './dashboard/model.js';
 
   let {
@@ -20,23 +20,21 @@
   } = $props();
 
   let now = $state(Date.now());
-  onMount(() => {
-    const t = setInterval(() => now = Date.now(), 60e3);
-    return () => clearInterval(t);
-  });
 
   // ── Harness status ──
   let status = $state(null);
   let statusFailed = $state(false);
-  onMount(() => {
-    api.status(token).then(s => status = s).catch(e => { console.error('harness_status:', e); statusFailed = true; });
-  });
+  function loadStatus() {
+    api.status(token).then(s => { status = s; statusFailed = false; })
+      .catch(e => { console.error('harness_status:', e); if (!status) statusFailed = true; });
+  }
 
   // ── Summaries ──
+  // Fetched per [since, until) range (until = Infinity: no upper bound) and by id.
   let activity = $state([]);
   let summaries = $state(new Map());
-  let loadedSince = $state(Infinity);   // every session with lastAt >= this is loaded
-  let pendingSince = $state(null);      // smallest `since` in flight
+  let loaded = $state([]);          // merged ranges already fetched
+  let pending = $state([]);         // ranges in flight
   let pendingIds = $state(new Set());
   let summariesFailed = $state(false);
   let activityLoaded = $state(false);
@@ -48,15 +46,16 @@
     summaries = m;
   }
 
-  async function loadSince(since) {
-    if (since >= loadedSince || (pendingSince != null && since >= pendingSince)) return;
-    pendingSince = since;
+  /** Fetch a range unless it is loaded or in flight; `force` refetches it anyway. */
+  async function loadRange(range, force = false) {
+    if (!force && (rangeCovered(loaded, range) || rangeCovered(pending, range))) return;
+    pending = [...pending, range];
     try {
-      merge(await api.summaries({ since }, token));
-      loadedSince = Math.min(loadedSince, since);
+      merge(await api.summaries({ since: range[0], until: range[1] }, token));
+      loaded = addRange(loaded, range);
       summariesFailed = false;
     } catch (e) { console.error('session_summaries:', e); summariesFailed = true; }
-    finally { if (pendingSince === since) pendingSince = null; }
+    finally { pending = pending.filter(r => r !== range); }
   }
 
   async function loadIds(ids) {
@@ -70,11 +69,35 @@
   let weekStart = $state(null);   // null = last 7 days; else Sunday 00:00 of a picked week
   let focusId = $state(null);
   const edges = $derived(weekEdges(weekStart, now));
+  // The live window has no upper bound, so sessions active now are included.
+  const shown = $derived([edges[0], weekStart == null ? Infinity : edges[edges.length - 1]]);
+  const liveSince = $derived(weekEdges(null, now)[0]);
 
-  $effect(() => { const since = edges[0]; untrack(() => loadSince(since)); });
+  $effect(() => { const r = shown; untrack(() => loadRange(r)); });
   $effect(() => {
     const id = focusId;
     untrack(() => { if (id && !summaries.has(id) && !pendingIds.has(id)) loadIds([id]); });
+  });
+
+  // Refresh while open and visible: harness status, the live window (Running,
+  // current chart), and the shown week when it reaches into the live window.
+  const REFRESH_MS = 60e3;
+  let lastRefresh = Date.now();
+  function refresh() {
+    lastRefresh = now = Date.now();
+    loadStatus();
+    loadRange([liveSince, Infinity], true);
+    if (weekStart != null && shown[1] > liveSince) loadRange(shown, true);
+  }
+  onMount(() => {
+    loadStatus();
+    const t = setInterval(() => {
+      if (document.hidden) { now = Date.now(); return; }
+      refresh();
+    }, REFRESH_MS);
+    const onVis = () => { if (!document.hidden && Date.now() - lastRefresh >= REFRESH_MS) refresh(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVis); };
   });
 
   const colors = $derived(assignColors(activitySpans(activity)));
@@ -82,8 +105,8 @@
   const titles = $derived(new Map(chats.map(c => [c.id, c.title])));
   const groups = $derived(groupByCwd(chats));
   const running = $derived(runningTasks(summaries.values()));
-  const weekLoading = $derived(pendingSince != null && pendingSince <= edges[0] && loadedSince > edges[0]);
-  const rowPending = c => pendingIds.has(c.id) || (pendingSince != null && c.lastAt >= pendingSince);
+  const weekLoading = $derived(!summariesFailed && !rangeCovered(loaded, shown));
+  const rowPending = c => !summaries.has(c.id) && (pendingIds.has(c.id) || pending.some(([a]) => c.lastAt >= a));
 
   let listEl;
   async function focus(id, scroll = true) {
@@ -102,7 +125,7 @@
     {#if running.length}
       <section class="sec">
         <div class="sec-head">Running</div>
-        {#each running as t (t.chatId + t.taskId)}
+        {#each running as t}
           <button class="act" onclick={() => focus(t.chatId)}>
             <span class="sw" style:background={slotColor(colors.get(t.chatId))}></span>
             <span class="kind">{TASK_KIND[t.kind] ?? t.kind}</span>

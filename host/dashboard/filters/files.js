@@ -19,7 +19,7 @@ function parseOpts(args, spec) {
     if (a === '--') { operands.push(...args.slice(k + 1)); break; }
     if (a.startsWith('--')) {
       const [name, value] = a.slice(2).split(/=(.*)/s);
-      const kind = spec.long?.[name];
+      const kind = spec.long && Object.hasOwn(spec.long, name) ? spec.long[name] : undefined;
       if (kind === undefined) return null;
       if (kind === true && value === undefined) { if (k + 1 >= args.length) return null; opts.push([name, args[++k]]); }
       else opts.push([name, value ?? null]);
@@ -123,7 +123,7 @@ function pythonTargets(code) {
     const { args, end } = callArgs(code, m.index + m[0].length);
     const method = code.slice(end).match(/^\s*\.\s*(\w+)\s*\(/);
     if (!method) continue;
-    if (PATH_METHODS[method[1]]) target(m.index, args[0], PATH_METHODS[method[1]]);
+    if (Object.hasOwn(PATH_METHODS, method[1])) target(m.index, args[0], PATH_METHODS[method[1]]);
     else if (method[1] === 'open') {
       const modeArgs = callArgs(code, end + method[0].length).args;
       for (const op of modeOps([null, ...modeArgs])) target(m.index, args[0], op);
@@ -205,7 +205,7 @@ function analyze(items, { home }) {
         }
       }
     } else if (it.kind === 'tool_result' && it.changedFiles) {
-      for (const f of it.changedFiles) add(it, { path: f, expression: f, dir: it.cwd, operation: 'write', evidence: 'reported' });
+      for (const f of it.changedFiles) add(it, { path: resolvePath(f, it.cwd, home), expression: f, dir: it.cwd, operation: 'write', evidence: 'reported' });
     }
   }
   return out;

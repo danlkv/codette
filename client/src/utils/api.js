@@ -173,10 +173,12 @@ export async function fetchGitFileDiff(sessionId, file, token) {
 }
 
 // ── Dashboard ────────────────────────────────────────────────────────────────
-export async function fetchSessionSummaries({ since, ids = [] }, token) {
+/** Sessions active in [since, until) plus `ids`. A missing or infinite bound is not sent. */
+export async function fetchSessionSummaries({ since, until, ids = [] }, token) {
   wtrace('client', 'server', 'session_summaries');
   const q = new URLSearchParams();
-  if (since != null) q.set('since', String(since));
+  if (since != null && Number.isFinite(since)) q.set('since', String(since));
+  if (until != null && Number.isFinite(until)) q.set('until', String(until));
   if (ids.length) q.set('ids', ids.join(','));
   const res = await authFetch(`/api/session_summaries?${q}`, {}, token);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);

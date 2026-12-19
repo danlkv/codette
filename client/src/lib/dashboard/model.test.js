@@ -115,52 +115,7 @@ test('assignColors: default slots = 8', () => {
   assert.deepEqual([...got.values()].sort((x, y) => x - y), [1, 2, 3, 4, 5, 6, 7, 8]);
 });
 
-/** Deterministic PRNG (mulberry32). */
-function rng(seed) {
-  return () => {
-    seed = (seed + 0x6D2B79F5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-function randomChats(r, n) {
-  return Array.from({ length: n }, (_, i) => {
-    const start = Math.floor(r() * 60) * DAY + Math.floor(r() * 4) * HOUR;
-    return span(`c${i}`, start, start + Math.floor(r() * 10) * DAY);
-  });
-}
-
-test('property: adding a chat newer than all others never changes existing colors', () => {
-  for (let seed = 1; seed <= 200; seed++) {
-    const r = rng(seed);
-    const chats = randomChats(r, 1 + Math.floor(r() * 30));
-    const before = M.assignColors(chats);
-    const last = Math.max(...chats.map((c) => c.start));
-    const extra = span('n', last + 1 + Math.floor(r() * 10) * DAY, last + 20 * DAY);
-    const after = M.assignColors([...chats, extra]);
-    for (const [id, slot] of before) assert.equal(after.get(id), slot, `seed ${seed} id ${id}`);
-    for (const c of chats) assert.equal(after.has(c.id), before.has(c.id), `seed ${seed} id ${c.id}`);
-  }
-});
-
-test('property: chats sharing a slot are at least 7 days apart (no repeat in a 7-day window)', () => {
-  for (let seed = 1; seed <= 200; seed++) {
-    const r = rng(seed);
-    const chats = randomChats(r, 1 + Math.floor(r() * 40));
-    const got = M.assignColors(chats);
-    for (const [id, slot] of got) assert.ok(slot >= 1 && slot <= 8, `seed ${seed} ${id}`);
-    const held = chats.filter((c) => got.has(c.id))
-      .sort((a, b) => a.start - b.start || (a.id < b.id ? -1 : 1));
-    for (let i = 0; i < held.length; i++) {
-      for (let j = i + 1; j < held.length; j++) {
-        if (got.get(held[i].id) !== got.get(held[j].id)) continue;
-        assert.ok(held[i].end <= held[j].start - 7 * DAY,
-          `seed ${seed}: ${held[i].id} and ${held[j].id} share slot ${got.get(held[i].id)}`);
-      }
-    }
-  }
-});
+// Color invariants C1 and C2 are in model.invariants.test.js.
 
 // ---- time formatting ----
 

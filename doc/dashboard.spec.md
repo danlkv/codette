@@ -199,6 +199,8 @@ Push findings (remote, branch, status):
 | tool result contains git's row `abc..def  b -> b` | that finding becomes `succeeded`, evidence `reported`, commit `def` |
 | tool result contains git's rejected row | `rejected` |
 
+Output sets status only if the push is the only command in the tool call (`cd` before it
+allowed). Else output can not be attributed: status stays `attempted`.
 A status row that matches several pushes is not assigned to any of them.
 
 Not handled: shell functions, command substitution `$(...)`, external scripts, unquoted

@@ -246,12 +246,13 @@ app.get('/api/sessions/:id/history', expensiveLimiter, requireJwt, requireHost, 
 });
 
 // ── Dashboard ────────────────────────────────────────────────────────────────
-// ?since=<ms> — full summaries for sessions active since then; ?ids=a,b — and these.
+// ?since=<ms>&until=<ms> — full summaries for sessions active in [since, until); ?ids=a,b — and these.
+// Empty or non-numeric since/until count as missing.
+const msParam = v => (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
 app.get('/api/session_summaries', expensiveLimiter, requireJwt, requireHost, (req, res) => {
-  const since = Number(req.query.since);
   const ids = typeof req.query.ids === 'string' && req.query.ids ? req.query.ids.split(',').slice(0, 200) : [];
   const rid = req.claudeHost.rpc.call(req.claudeHost.ws, 'get_session_summaries',
-    { since: Number.isFinite(since) ? since : null, ids },
+    { since: msParam(req.query.since), until: msParam(req.query.until), ids },
     (err, result) => { if (!res.headersSent) err ? res.status(504).json({ error: err.message }) : res.json(result); },
     30000);
   res.on('close', () => req.claudeHost.rpc.cancel(rid));

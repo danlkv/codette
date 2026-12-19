@@ -80,7 +80,7 @@ A user message is `meta: true` also when the event has `isMeta`, or the text sta
 ## Shell parser — `host/dashboard/shell.js`
 
 ```js
-parseShell(command, dir) /* → { commands: Command[] } */
+parseShell(command, dir) /* → { commands: Command[], skipped: number } */
 // Command = { argv: string[], dir: string | null, redirects: { op: '>' | '>>' | '<', target }[],
 //             heredoc: string | null }
 ```
@@ -91,6 +91,8 @@ parseShell(command, dir) /* → { commands: Command[] } */
 - Quotes are removed from `argv` and `target`. Heredoc bodies are in `heredoc`, never
   parsed as commands.
 - Constructs listed as *Not handled* in the spec give no `Command` for the affected part.
+  `skipped` counts the parts of the line that gave no `Command` (unsupported constructs,
+  bare assignments like `x=1`, an unparsed tail). 0 means every part became a `Command`.
 
 ## Path resolution — `host/dashboard/resolve.js`
 
@@ -160,18 +162,18 @@ ascending, zero-count hours omitted.
 
 ```js
 createIndex({ projectsDir, home, now = Date.now }) /* → { summaries(query) } */
-summaries({ since, ids }) /* → Promise<SessionSummariesResponse> */
+summaries({ since, until, ids }) /* → Promise<SessionSummariesResponse> */
 ```
 
 Scans `<projectsDir>/<project>/<id>.jsonl` (Claude layout). Results are cached per file
 by mtime, so repeated calls re-read only changed files.
 
-`SessionSummariesResponse` — body of `GET /api/session_summaries?since=<ms>&ids=<a,b>`:
+`SessionSummariesResponse` — body of `GET /api/session_summaries?since=<ms>&until=<ms>&ids=<a,b>`:
 
 ```js
 {
   activity: [{ id, title, cwd, lastAt, hours: [[hourStart, count], ...] }], // every session
-  sessions: SessionSummary[],  // lastAt >= since, plus every id in ids
+  sessions: SessionSummary[],  // active in [since, until), plus every id in ids
 }
 ```
 
@@ -206,6 +208,65 @@ A failed SDK call gives null `account`, `[]` for `mcps`, null `usage`. Re-pollin
 `not logged in`.
 Code: `host/dashboard/status.js` exports `toHarnessStatus({ hostStartedAt, account, mcps,
 usage })` (pure) and `fetchHarnessStatus({ hostStartedAt, queryFn, waitMs, stepMs })`.
+
+## Invariants
+
+Tests state these properties and check them on generated inputs (seeded, reproducible).
+The spec tables stay as examples; new tests are invariants, not more examples.
+`dir(B, c)` = the `dir` of the command `B` when parsing command line `c` from `/r`.
+`X`, `Y` range over generated commands; `N` over neutral commands (no `cd`, `pushd`,
+`popd`, `source`, `.`, `eval`, control flow).
+
+Reader
+- R1 `read` never throws, for any string.
+- R2 Line locality: `read(a + '\n' + b)` equals `read(a)` followed by `read(b)` with `b`'s
+  `source.line` shifted by the line count of `a`.
+- R3 Every item's `source.raw` is exactly line `source.line` of the input.
+
+Shell parser
+- S1 `parseShell` never throws, for any string.
+- S2 Isolation: `cd` inside a subshell, a pipeline stage, or a background command never
+  changes later commands: `dir(B, P + '; (X); B') = dir(B, P + '; X | Y; B') =
+  dir(B, P + '; X & B') = dir(B, P + '; B')`, where `X` and `Y` may contain `cd`.
+- S3 Neutral prefix: `dir(B, N + '; ' + c) = dir(B, c)`.
+- S4 Unknown absorbs: once a command's `dir` is null, every later command in the same list
+  has `dir` null, until a `cd` whose target does not depend on the current directory
+  (absolute path, `~`, `~/x`, or no argument). `cd -` does not end it.
+- S5 Quoted data is not code: replacing a heredoc body or a single-quoted argument by any
+  other text changes no command except in that argument or `heredoc` field.
+
+Filters
+- F1 Every file finding's `path` is null or equals `resolvePath(expression, dir, home)`.
+- F2 Appending an unrelated tool call (any `op`) and its result never changes the findings
+  of earlier calls. A push whose tool call has any other command (besides `cd`) stays
+  `attempted` or `dry_run`, whatever the output.
+- F3 A status row assigns a status to at most one push. A `--dry-run` push is always
+  `dry_run`. `succeeded`, `rejected`, `up_to_date` imply `evidence: 'reported'`.
+- F4 Tasks: each `taskId` appears at most once; `endedAt` is null exactly when `endReason`
+  is null; appending more end events for an ended task never changes it.
+
+Summary and index
+- M1 `activity` hour counts sum to `prompts.length`; each prompt is in exactly one hour.
+  Prompts with a null timestamp are left out of both.
+- M2 `running` ⊆ tasks with `endedAt === null`; `running` is empty when
+  `now - lastAt > 30 min`.
+- M3 Appending a `custom-title` event makes `title` equal to its text.
+- I1 `summaries` gives the same result as summarizing each file fresh, for any sequence of
+  file creations, changes, deletions and calls (cold, warm, concurrent).
+- I2 An unreadable or vanished file never changes other sessions' results.
+- I3 Concurrent calls read each changed file once.
+
+API
+- A1 Every dashboard route without a valid JWT sends no RPC and answers 401, or 503 when
+  the claimed user has no connected host (the token cannot be verified without the host's
+  key).
+- A2 With e2e on, decrypting the relayed response gives exactly the host handler's result.
+- A3 `sessions` ⊆ sessions active in `[since, until)` ∪ `ids`.
+
+Client model
+- C1 Adding a chat that starts after all others changes no existing color.
+- C2 Two chats with the same non-grey color are ≥ 7 days apart.
+- C3 Each prompt inside the shown week is counted in exactly one bin of the seven-day chart.
 
 ## Decisions
 
@@ -361,6 +422,22 @@ undefined; else the `col` of the first day with `week === weekStart`; none → `
 - Output `chats`: ids with at least one event in range, in stack order.
 - `max` = `max(1, largest per-bin sum of k)`.
 
+### Loaded ranges
+
+A range is `[since, until]` meaning the half-open interval `[since, until)`;
+`until = Infinity` means no upper bound. A range with `until <= since` is empty.
+
+`addRange(ranges, range)` → new array (inputs not mutated): all non-empty ranges of
+`ranges` plus `range`, sorted by `since`, with ranges that overlap or touch
+(`next.since <= previous.until`) merged into one. Example:
+`addRange([[0, 10]], [10, 20])` → `[[0, 20]]`; `addRange([[0, 10]], [11, 20])` →
+`[[0, 10], [11, 20]]`.
+
+`rangeCovered(ranges, [since, until])` → `true` when the range is empty, or one range of
+the merged `ranges` has `start <= since` and `until <= end`; else `false`. Example:
+`rangeCovered([[0, 10], [10, 20]], [5, 15])` → `true`;
+`rangeCovered([[0, 10]], [5, Infinity])` → `false`.
+
 ### Chats
 
 `chatIndex(activity = [], summaries = new Map(), appSessions = [])` →
@@ -428,3 +505,18 @@ state`, and `m.name` contains `filter` case-insensitively; sorted by the state's
 in `MCP_STATES` (unknown states last), then `name.localeCompare`.
 
 `mcpStateLabel(state)` → `'need auth'` for `'needs auth'`, else `state` unchanged.
+
+Fixes after review:
+- A session is *active in `[since, until)`* when `lastAt >= since` and `startedAt < until`.
+  Missing `until` = no upper bound. The route treats an empty, blank or non-numeric
+  `since` / `until` as missing.
+- The index reads files with async I/O, one file at a time, so other host work runs in
+  between. Concurrent calls share in-flight reads. A deleted file leaves the cache.
+- `fetchHarnessStatus`: the SDK calls run in parallel; each gets at most `waitMs`; one that
+  does not answer in time counts as failed. The query is always aborted.
+- The tool result sets push status only when the push is the call's only command, after
+  any `cd` commands. Otherwise the output cannot be attributed, and the status stays
+  `attempted` (or `dry_run`).
+- A user message whose text starts with `[Request interrupted` is `meta`.
+- `source.raw` is the line as split on `\n` (a trailing `\r` stays).
+- A content block whose `text` is not a string is read as `''`.

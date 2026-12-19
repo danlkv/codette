@@ -644,6 +644,7 @@ const HOST_STARTED_AT = Date.now();
 const dashIndex = createIndex({ projectsDir: join(CLAUDE_DIR, 'projects'), home: homedir() });
 rpc.register('get_session_summaries', (msg) => dashIndex.summaries({
   since: Number.isFinite(msg.since) ? msg.since : null,
+  until: Number.isFinite(msg.until) ? msg.until : null,
   ids: Array.isArray(msg.ids) ? msg.ids.map(String) : [],
 }));
 // Each fetch starts a short-lived SDK process; share one answer for a minute.

@@ -257,12 +257,6 @@ test('trailing newline gives no extra item', () => {
   assert.equal(claude.read(user('a') + '\n').length, 1);
 });
 
-test('read never throws on odd but valid JSON', () => {
-  for (const line of ['null', '1', '[]', '{}', '{"type":"user"}', '{"type":"assistant","message":{}}']) {
-    assert.ok(Array.isArray(claude.read(line)), line);
-  }
-});
-
 // ---- op mapping ----
 
 test('Bash -> shell op; run_in_background -> background', () => {

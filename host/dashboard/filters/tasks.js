@@ -9,7 +9,8 @@ function analyze(items) {
   const calls = new Map(), tasks = new Map();
   const end = (taskId, item, reason) => {
     const task = tasks.get(taskId);
-    if (task && task.endReason === null) {
+    // An end without a time is skipped, so endedAt and endReason are null together.
+    if (task && task.endReason === null && item.timestamp != null) {
       task.endedAt = item.timestamp;
       task.endReason = reason;
     }

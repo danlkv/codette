@@ -29,7 +29,7 @@
       <span class="item"><span class="k">Login</span><span class="dot {status.login.ok ? 'idle' : 'err'}"></span> {status.login.label}</span>
       <span class="item"><span class="k">Limits</span>
         {#if status.limits}
-          {#each status.limits as l (l.name)}
+          {#each status.limits as l}
             <span class="limit" title="resets {exactTime(l.resetsAt)}">{l.name}
               <span class="meter" class:high={l.used >= 0.8}><span style="width:{Math.round(l.used * 100)}%"></span></span>
               {Math.round(l.used * 100)}%</span>
@@ -68,7 +68,7 @@
           <input placeholder="filter by name…" bind:value={filter} aria-label="Filter MCP servers" />
         </div>
         <div class="mcp-grid">
-          {#each shown as m (m.name)}
+          {#each shown as m}
             <span class="item" title={m.error ? `${m.state}: ${m.error}` : m.state}><span class="dot {MCP_DOT[m.state] ?? 'off'}"></span> <span class="name">{m.name}</span></span>
           {/each}
         </div>

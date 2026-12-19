@@ -212,6 +212,30 @@ export function weekday(t) {
   return new Date(t).toLocaleDateString(undefined, { weekday: 'short' });
 }
 
+// ── Loaded ranges ───────────────────────────────────────────────────────────
+
+/**
+ * Ranges are [since, until) pairs; until = Infinity means no upper bound.
+ * Returns a new list, sorted by since, with overlapping or touching ranges
+ * merged. Empty ranges (until <= since) are dropped.
+ */
+export function addRange(ranges, range) {
+  const all = [...ranges, range].filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]);
+  const out = [];
+  for (const [a, b] of all) {
+    const last = out[out.length - 1];
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}
+
+/** True when the union of `ranges` contains [since, until). Empty ranges are always covered. */
+export function rangeCovered(ranges, [since, until]) {
+  if (until <= since) return true;
+  return addRange(ranges, [0, 0]).some(([a, b]) => a <= since && until <= b);
+}
+
 // ── Chats ────────────────────────────────────────────────────────────────────
 
 /**
