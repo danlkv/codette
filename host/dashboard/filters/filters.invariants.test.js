@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Danylo Lykov
 //
-// Filter invariants F1-F4 (doc/dashboard.contract.md "Invariants") and the
+// Filter invariants F1-F4 (doc/dashboard.spec.md) and the
 // tracking-row fix, on generated tool-call / result sequences.
 
 import { test } from 'node:test';

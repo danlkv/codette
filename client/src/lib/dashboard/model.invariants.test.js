@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Danylo Lykov
 //
-// Client model invariants C1-C3 (doc/dashboard.contract.md "Invariants"), on generated
+// Client model invariants C1-C3 (doc/dashboard.spec.md), on generated
 // chat sets and prompt times. Fixed time zone with daylight saving time.
 
 process.env.TZ = 'America/New_York';

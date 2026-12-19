@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Danylo Lykov
 //
-// resolvePath string rules (doc/dashboard.contract.md "Path resolution") as properties.
+// resolvePath string rules (doc/dashboard.spec.md) as properties.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

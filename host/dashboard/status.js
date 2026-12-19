@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Danylo Lykov
 //
-// Harness status for the dashboard (doc/dashboard.contract.md, "Harness status").
+// Harness status for the dashboard (doc/dashboard.spec.md).
 
 import { query } from '@anthropic-ai/claude-agent-sdk';
 

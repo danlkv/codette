@@ -639,7 +639,7 @@ rpc.register('get_git_diff', (msg) => {
   return { diff: diff.slice(0, MAX), stat };
 });
 
-// ── Dashboard (doc/dashboard.contract.md) ───────────────────────────────────
+// ── Dashboard (doc/dashboard.spec.md) ───────────────────────────────────
 const HOST_STARTED_AT = Date.now();
 const dashIndex = createIndex({ projectsDir: join(CLAUDE_DIR, 'projects'), home: homedir() });
 rpc.register('get_session_summaries', (msg) => dashIndex.summaries({

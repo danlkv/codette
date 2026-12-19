@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Danylo Lykov
 //
-// Shell parser invariants S1-S5 (doc/dashboard.contract.md "Invariants"), on command
+// Shell parser invariants S1-S5 (doc/dashboard.spec.md), on command
 // lines from a small grammar: simple commands with and without cd, ; && || | &,
 // subshells, heredocs and quotes. `B` is the probe command; generated commands never
 // use the name B.

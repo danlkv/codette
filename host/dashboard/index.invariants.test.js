@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Danylo Lykov
 //
-// Index invariants I1-I3, M1, M2 and A3 (doc/dashboard.contract.md "Invariants"), plus the
+// Index invariants I1-I3, M1, M2 and A3 (doc/dashboard.spec.md), plus the
 // "Fixes after review" index behavior: async reads one file at a time, shared
 // in-flight reads, deleted files leave the cache.
 //

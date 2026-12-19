@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Danylo Lykov
 //
-// Dashboard client model tables (doc/dashboard.contract.md "Client model"):
+// Dashboard client model tables (doc/dashboard.spec.md):
 // constants table and the time-formatting rule lists.
 
 import { test } from 'node:test';

@@ -207,6 +207,60 @@ Not handled: shell functions, command substitution `$(...)`, external scripts, u
 variables that split or glob, recursive `grep -r`, and commands run on other hosts.
 
 
+## Testing strategy
+
+Tests are invariants plus one table test per table in this spec. No one-off example tests:
+a newly found failing input becomes a table row or an invariant. Invariants run on
+generated inputs; a failure prints a seed that replays it. Data shapes: `shared/dashboard.d.ts`.
+
+Notation: `dir(B, c)` is the directory of command `B` when parsing line `c` from `/r`.
+`X`, `Y` are any commands; `N` is a command that cannot change directory (no `cd`,
+`pushd`, `popd`, `source`, `.`, `eval`, control flow).
+
+Reader
+- R1 Never throws, for any text.
+- R2 Line locality: reading `a` + newline + `b` gives the items of `a`, then those of `b`
+  with line numbers shifted.
+- R3 Every item's raw text is exactly its source line.
+
+Shell parser
+- S1 Never throws, for any text.
+- S2 `cd` in a subshell, pipeline stage or background command never changes later commands:
+  `dir(B, P; (X); B) = dir(B, P; X | Y; B) = dir(B, P; X & B) = dir(B, P; B)`.
+- S3 A prefix `N;` changes no directory.
+- S4 Once a directory is unknown, later commands stay unknown until a `cd` whose target
+  does not depend on it (absolute, `~`, `~/x`, bare `cd`). `cd -` does not end it.
+- S5 Changing a heredoc body or a single-quoted argument changes nothing else.
+
+Filters
+- F1 A file finding's path is unknown or equals the resolved expression.
+- F2 Appending an unrelated tool call and result never changes earlier findings. A push
+  whose tool call has another command besides `cd` stays `attempted` or `dry_run`.
+- F3 A status row sets the status of at most one push. `--dry-run` is always `dry_run`.
+  `succeeded`, `rejected`, `up_to_date` imply evidence `reported`.
+- F4 Each task id appears once; end time and end reason are both set or both unset;
+  further end events never change an ended task.
+
+Summary and index
+- M1 A chat's prompt times in `activity` equal those in its summary: ascending, no nulls.
+- M2 Running tasks are unended tasks; none when the chat's last event is over 30 min old.
+- M3 Appending a rename makes it the title.
+- I1 The index answers as if every file were read fresh, for any sequence of file
+  creations, changes, deletions and calls (cold, warm, concurrent).
+- I2 An unreadable or vanished file never changes other chats' results.
+- I3 Concurrent calls read each changed file once.
+
+API
+- A1 A request without a valid login sends nothing to the host; it gets 401, or 503 when
+  the claimed user's host is offline.
+- A2 With e2e on, the decrypted response equals the host's answer.
+- A3 Returned summaries are exactly the requested ids that exist, each once.
+
+Client
+- C1 Adding a chat newer than all others changes no existing color.
+- C2 Two chats with the same non-grey color are at least 7 days apart.
+- C3 Each prompt in the shown week is in exactly one bin of the 7-day chart.
+
 ## UX
 
 ### Entry and exit

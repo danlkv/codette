@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Danylo Lykov
 //
-// Dashboard data model, shared by host and client. Rules: doc/dashboard.contract.md.
+// Dashboard data model, shared by host and client. Rules: doc/dashboard.spec.md.
 // Times are epoch milliseconds.
 
 // ── Items: harness-neutral transcript units ──────────────────────────────────

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Danylo Lykov
 //
-// Claude reader invariants R1-R3 (doc/dashboard.contract.md "Invariants") and the
+// Claude reader invariants R1-R3 (doc/dashboard.spec.md) and the
 // "[Request interrupted" fix, on generated inputs.
 
 import { test } from 'node:test';

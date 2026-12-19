@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Danylo Lykov
 //
-// Summary invariants (doc/dashboard.contract.md "Invariants"): M3, and the summary side of M1.
+// Summary invariants (doc/dashboard.spec.md): M3, and the summary side of M1.
 // The index side of M1 and M2 are in index.invariants.test.js.
 
 import { test } from 'node:test';

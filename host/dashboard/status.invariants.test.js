@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Danylo Lykov
 //
-// createHarnessStatus (doc/dashboard.contract.md "Harness status" and "Fixes after review"):
+// createHarnessStatus (doc/dashboard.spec.md):
 // SDK calls in parallel, each at most waitMs; the query is always aborted; MCP re-polling;
 // get() answers shared within ttlMs.
 

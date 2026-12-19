@@ -3,7 +3,7 @@
 //
 // Shared test helpers (no tests here). Two families:
 // - Claude JSONL line builders, per doc/claude-jsonl.md.
-// - Item builders, per doc/dashboard.contract.md "Item", for harness-agnostic code.
+// - Item builders, per doc/dashboard.spec.md, for harness-agnostic code.
 
 // ---- Claude JSONL -------------------------------------------------------
 

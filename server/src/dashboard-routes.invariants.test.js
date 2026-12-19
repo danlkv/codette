@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Danylo Lykov
 //
-// Dashboard API invariants A1-A2 (doc/dashboard.contract.md "Invariants") and the
+// Dashboard API invariants A1-A2 (doc/dashboard.spec.md) and the
 // ids query fix ("Fixes after review").
 //
 // Boots the real server (child process) with a pre-seeded username binding, connects a
