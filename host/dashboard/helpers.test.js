@@ -43,6 +43,10 @@ export const toolResult = (id, content, { isError = false, ...o } = {}) =>
 
 export const aiTitle = (t) => JSON.stringify({ type: 'ai-title', aiTitle: t, sessionId: 's' });
 
+/** queue-operation event (no envelope beyond timestamp and sessionId). */
+export const queueOp = (operation, content, { t = 0 } = {}) => JSON.stringify(
+  { type: 'queue-operation', operation, timestamp: iso(t), sessionId: 's', content });
+
 /** Joins lines into JSONL text (no trailing newline). */
 export const jsonl = (...lines) => lines.join('\n');
 

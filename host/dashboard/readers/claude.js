@@ -25,11 +25,18 @@ function outputText(content) {
 const taskIdIn = text => text.match(/\(task (\w+)|with ID: (\w+)|agentId: (\w+)/)?.slice(1).find(Boolean) ?? null;
 const tag = (text, name) => text.match(new RegExp(`<${name}>([^<]*)</${name}>`))?.[1].trim() ?? null;
 
+const isNotification = text => typeof text === 'string' && text.startsWith('<task-notification>');
+
+function notification(text) {
+  const status = tag(text, 'status') ?? (tag(text, 'event')?.startsWith('[Monitor expired') ? 'expired' : null);
+  return { taskId: tag(text, 'task-id'), status };
+}
+
 function userMessage(text, ev, base) {
   const item = { ...base, kind: 'message', role: 'user', text, reasoning: false };
-  if (text.startsWith('<task-notification>')) {
+  if (isNotification(text)) {
     item.meta = true;
-    item.notification = { taskId: tag(text, 'task-id'), status: tag(text, 'status') };
+    item.notification = notification(text);
   } else if (text.startsWith('<')) item.meta = true;
   return item;
 }
@@ -66,6 +73,9 @@ function blockItem(block, ev, base) {
 
 function eventItems(ev, base) {
   if (ev.type === 'ai-title') return [{ ...base, kind: 'other', type: 'ai-title', text: ev.aiTitle ?? '' }];
+  if (ev.type === 'queue-operation' && ev.operation === 'enqueue' && isNotification(ev.content)) {
+    return [{ ...base, kind: 'other', type: ev.type, notification: notification(ev.content) }];
+  }
   if (ev.type !== 'user' && ev.type !== 'assistant') return [{ ...base, kind: 'other', type: ev.type ?? 'invalid' }];
   const content = ev.message?.content;
   if (typeof content === 'string') {

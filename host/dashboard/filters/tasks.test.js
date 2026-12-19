@@ -10,7 +10,7 @@ import tasks from './tasks.js';
 import claude from '../readers/claude.js';
 import {
   items, sh, bg, task, stop, result, notification, prompt,
-  jsonl, assistant, toolUse, toolResult, user,
+  jsonl, assistant, toolUse, toolResult, user, queueOp, other,
 } from '../helpers.test.js';
 
 const analyze = (xs) => tasks.analyze(xs, { home: '/h' });
@@ -94,6 +94,51 @@ test('notification without <status> ends nothing', () => {
   const [f] = viaReader('<task-notification><task-id>a</task-id></task-notification>');
   assert.equal(f.endedAt, null);
   assert.equal(f.endReason, null);
+});
+
+const N = (inner) => `<task-notification><task-id>a</task-id>${inner}</task-notification>`;
+
+test('Monitor-expired event without <status> ends the task as expired', () => {
+  const [f] = viaReader(N('<event>[Monitor expired x]</event>'));
+  assert.equal(f.endedAt, 3000);
+  assert.equal(f.endReason, 'expired');
+});
+
+test('other event text without <status> ends nothing', () => {
+  const [f] = viaReader(N('<event>x [Monitor expired</event>'));
+  assert.equal(f.endedAt, null);
+  assert.equal(f.endReason, null);
+});
+
+test('<status> takes precedence over a Monitor-expired event', () => {
+  const [f] = viaReader(N('<status>s</status><event>[Monitor expired x]</event>'));
+  assert.equal(f.endReason, 's');
+});
+
+test('notification on an other item ends the task', () => {
+  const [f] = analyze(items(...started(bg('c', 'x')),
+    other('queue-operation', { notification: { taskId: 'a', status: 's' } })));
+  assert.equal(f.endedAt, 3000);
+  assert.equal(f.endReason, 's');
+});
+
+test('queued notification read from JSONL ends the task', () => {
+  const [f] = analyze(claude.read(jsonl(
+    assistant([toolUse('c', 'Agent', { description: 'd' })], { t: 1000 }),
+    toolResult('c', 'x agentId: a', { t: 2000 }),
+    queueOp('enqueue', N('<status>s</status>'), { t: 3000 }),
+  )));
+  assert.equal(f.endedAt, 3000);
+  assert.equal(f.endReason, 's');
+});
+
+test('queue-operation remove with a notification ends nothing', () => {
+  const [f] = analyze(claude.read(jsonl(
+    assistant([toolUse('c', 'Agent', { description: 'd' })], { t: 1000 }),
+    toolResult('c', 'x agentId: a', { t: 2000 }),
+    queueOp('remove', N('<status>s</status>'), { t: 3000 }),
+  )));
+  assert.equal(f.endedAt, null);
 });
 
 test('two tasks are tracked separately', () => {

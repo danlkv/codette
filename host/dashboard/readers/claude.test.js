@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import claude from './claude.js';
 import { readers } from './index.js';
 import {
-  user, assistant, toolResult, aiTitle, jsonl, text, thinking, toolUse,
+  user, assistant, toolResult, aiTitle, jsonl, text, thinking, toolUse, queueOp,
 } from '../helpers.test.js';
 
 const read = (...lines) => claude.read(jsonl(...lines));
@@ -188,6 +188,45 @@ test('< prefix and notification rules do not apply to assistant messages', () =>
   const it = one(assistant([text('<task-notification><task-id>t</task-id><status>s</status></task-notification>')]));
   assert.equal(it.meta, false);
   assert.ok(!it.notification);
+});
+
+const notif = (inner) => one(user(`<task-notification><task-id>t</task-id>${inner}</task-notification>`));
+
+test('notification without <status> but <event> starting [Monitor expired -> status expired', () => {
+  assert.deepEqual(notif('<event>[Monitor expired x]</event>').notification, { taskId: 't', status: 'expired' });
+});
+
+test('notification without <status> and other <event> text -> no status', () => {
+  const it = notif('<event>x [Monitor expired</event>');
+  assert.equal(it.meta, true);
+  assert.ok(!it.notification?.status);
+});
+
+test('notification <status> takes precedence over a Monitor-expired <event>', () => {
+  assert.equal(notif('<status>s</status><event>[Monitor expired x]</event>').notification.status, 's');
+});
+
+const NT = '<task-notification><task-id>t</task-id><status>s</status></task-notification>';
+
+test('queued notification (enqueue) -> other queue-operation item with notification', () => {
+  const it = one(queueOp('enqueue', NT));
+  assert.equal(it.kind, 'other');
+  assert.equal(it.type, 'queue-operation');
+  assert.deepEqual(it.notification, { taskId: 't', status: 's' });
+});
+
+test('queued Monitor-expired notification gets status expired', () => {
+  const it = one(queueOp('enqueue',
+    '<task-notification><task-id>t</task-id><event>[Monitor expired x]</event></task-notification>'));
+  assert.deepEqual(it.notification, { taskId: 't', status: 'expired' });
+});
+
+test('queue-operation without notification field: other operation or other content', () => {
+  for (const line of [queueOp('remove', NT), queueOp('dequeue', NT), queueOp('enqueue', 'x'), queueOp('enqueue', ' ' + NT)]) {
+    const it = one(line);
+    assert.equal(it.type, 'queue-operation');
+    assert.ok(!it.notification, line);
+  }
 });
 
 // ---- invalid input ----

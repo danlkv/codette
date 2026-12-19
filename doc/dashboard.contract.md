@@ -215,7 +215,12 @@ Points the sections above leave open, fixed here.
 - A task's `line`, `timestamp` and `startedAt` come from its call, not its result.
   A result with `toolUseResult.status === 'completed'` (a call that finished in the
   foreground) has `taskId: null`.
-- A notification without `<status>` ends nothing.
+- A `queue-operation` event with `operation: 'enqueue'` whose `content` starts with
+  `<task-notification>` gives its `other` item the same `notification` field (Claude queues
+  notifications that arrive while it is busy). The `tasks` filter reads `notification` on
+  any item kind.
+- A notification without `<status>` ends nothing, except: an `<event>` whose text starts
+  with `[Monitor expired` gives `status: 'expired'`. The Claude reader sets this.
 - Shell redirects and `tee` to paths under `/dev/` give no file finding.
 - A file finding from a file tool keeps `evidence: 'declared'` even when its path is null.
 - `title`: `slice(0, 80)` of the first prompt, no ellipsis.
@@ -225,3 +230,199 @@ Points the sections above leave open, fixed here.
 - `summarize` takes `now` as a number. `createIndex` takes it as a function.
 - `summaries`: `ids` is an array. Without `since`, `sessions` holds only the given ids.
 - `filters/index.js` exports the list as `filters` and as default.
+
+## Client model — `client/src/lib/dashboard/model.js`
+
+Pure functions used by the dashboard UI. No DOM, no network. Times are epoch ms.
+Calendar values (days, weeks, 4-hour bins, labels) use the local time zone and the
+default locale; tests should compare locale strings with the same `Intl` call or run
+with a fixed `TZ` and locale. Sorts are stable: equal keys keep input order.
+
+### Constants
+
+| Name | Value |
+|---|---|
+| `HOUR`, `DAY` | `3600000`, `86400000` |
+| `BIN_HOURS`, `NBINS` | `4`, `42` (7 days × 6 bins) |
+| `SLOTS` | `8` (chart colors `--s1`..`--s8`) |
+| `NIGHT_END_HOUR` | `8` |
+| `OP_MARK` | `{ create: 'A', update: 'M', write: 'W', delete: 'D' }` |
+| `TASK_KIND` | `{ subagent: 'agent', bash: 'cmd', watch: 'watch' }` |
+| `MCP_STATES` | `['failed', 'needs auth', 'pending', 'connected', 'disabled']` (display order) |
+| `MCP_DOT` | `{ connected: 'idle', 'needs auth': 'warn', pending: 'pending', failed: 'err', disabled: 'off' }` |
+
+### Colors
+
+`slotColor(slot)` → `'var(--s<slot>)'` for a truthy slot, else `'var(--s-other)'`.
+
+`activitySpans(activity)` → `[{ id, start, end }]`, one per `activity` entry, same
+order. `end = lastAt`. `start = min(first, lastAt)` where `first` is `hours[0][0]`, or
+`lastAt` when `hours` is empty or missing.
+
+`assignColors(chats, { slots = 8, gap = 7 * DAY } = {})` → `Map<id, slot>`, slot in
+`1..slots`.
+- Input `chats: [{ id, start, end }]`.
+- Chats are processed oldest first: `start` ascending, ties by `id` ascending (string
+  comparison).
+- A slot is free for chat `c` when it was never used, or its last holder's
+  `end <= c.start - gap`.
+- Among free slots, take the one whose last holder ended earliest; never-used slots
+  count as ended at `-Infinity`. Ties go to the lowest slot. The chat becomes the
+  slot's holder.
+- No free slot → the chat has no entry (shown as `var(--s-other)`).
+- Consequences: two chats with the same slot are at least `gap` apart, so a window
+  shorter than `gap` never shows one color twice. Adding a chat whose `start` is after
+  every existing `start` never changes existing entries.
+
+### Time formatting
+
+`relTime(ts, now)`: `s = max(0, (now - ts) / 1000)`.
+- `s < 60` → `'now'`
+- `s < 3600` → `` `${Math.round(s / 60)}m ago` ``
+- `s < 86400` → `` `${Math.round(s / 3600)}h ago` ``
+- else → `` `${Math.round(s / 86400)}d ago` ``
+
+`relUntil(ts, now)`: `s = max(0, (ts - now) / 1000)`.
+- `s < 3600` → `` `in ${max(1, Math.round(s / 60))}m` ``
+- `s < 86400` → `` `in ${Math.round(s / 3600)}h` ``
+- else → `` `in ${Math.round(s / 86400)}d` ``
+
+`exactTime(ts)` → `new Date(ts).toLocaleString()`.
+
+`uptime(ms)`: `m = max(0, floor(ms / 60000))`, `d = floor(m / 1440)`,
+`h = floor((m % 1440) / 60)`. `d > 0` → `'<d>d <h>h'`; else `h > 0` → `'<h>h <m % 60>m'`;
+else `'<m>m'`. Examples: `'2d 4h'`, `'3h 5m'`, `'0m'`.
+
+`plural(k, one, many = one + 's')` → `` `${k} ${k === 1 ? one : many}` ``.
+
+`fullDate(t)` → `toLocaleDateString(undefined, { dateStyle: 'full' })`.
+`weekday(t)` → `toLocaleDateString(undefined, { weekday: 'short' })`.
+`rangeLabel(t0, t1)` → `` `${f(t0)} – ${f(t1 - 1)}` `` with
+`f = toLocaleDateString(undefined, { month: 'short', day: 'numeric' })` (en dash with
+spaces). `t1` is exclusive.
+`binLabel(edges, i)` → `` `${A} – ${B}` `` with
+`A = new Date(edges[i]).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })`
+and `B = new Date(edges[i + 1]).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })`.
+In en-US: `'Fri, Dec 19, 4:00 PM – 8:00 PM'`.
+
+### Calendar
+
+`dayStart(t)` → local midnight of the day containing `t`.
+`weekStartOf(t)` → local Sunday 00:00 of the week containing `t`.
+`isNight(binStart)` → local hour of `binStart` `< 8`.
+`isMidnight(t)` → local hour `0` and minute `0`.
+
+### Year row
+
+`yearLevel(k, max)` → `0` when `k <= 0`, else
+`min(4, 1 + floor((k - 1) / max(1, max) * 4))`.
+
+`yearGrid(activity, now)` → `{ start, weeks, max, months, days }`.
+- `today = dayStart(now)`. `start` = `today` minus `364 + today's weekday` days: the
+  Sunday that starts the first column.
+- `days`: one entry per local day from `start` to `today` inclusive, in order:
+  `{ t, col, row, week, total, level, chats }`.
+  - `t` = local midnight; `col = floor(index / 7)`; `row` = weekday (0 = Sunday);
+    `week = weekStartOf(t)`.
+  - `chats`: `[[id, count]]`, the summed `activity[].hours` counts whose local day is
+    `t`, count descending (ties: first seen first). Hours before `start` and zero counts
+    are skipped.
+  - `total` = sum of `chats` counts; `level = yearLevel(total, max)`.
+- `max` = `max(1, largest total)`.
+- `weeks` = last day's `col + 1`.
+- `months`: for each day whose date is the 1st, in order,
+  `{ col, label: toLocaleDateString(undefined, { month: 'short' }) }`.
+
+`yearSelectedCol(grid, weekStart)` → `grid.weeks - 1` when `weekStart` is null or
+undefined; else the `col` of the first day with `week === weekStart`; none → `null`.
+
+### Seven-day chart
+
+`weekEdges(weekStart, now)` → `NBINS + 1` ascending bin edges.
+- `weekStart` null/undefined: `cur` = `now` floored to a local hour divisible by 4
+  (minutes, seconds, ms zero). The first edge is `cur` moved back `4 × 41` hours.
+- Otherwise the first edge is `weekStart`.
+- Edge `i` = the first edge plus `4 × i` hours of local wall-clock time (via
+  `setHours`), so a daylight-saving change gives one 3- or 5-hour bin. The last bin
+  holds `cur` in the default case.
+
+`binIndex(t, edges)` → `i` with `edges[i] <= t < edges[i + 1]`; `-1` when
+`t < edges[0]` or `t >= edges[last]`.
+
+`weekBins(chats, edges, colors)` → `{ bins, max, chats }`.
+- Input `chats: [{ id, lastAt, times }]` (`times` = event timestamps, may be missing);
+  `colors`: the `assignColors` map.
+- Stack order: chats with an entry in `colors` first, then the rest; inside each group
+  `lastAt` descending.
+- `bins`: `edges.length - 1` arrays. Each holds `{ id, k }` (`k` = events of that chat
+  in the bin, `k > 0`), in stack order (first = bottom).
+- Output `chats`: ids with at least one event in range, in stack order.
+- `max` = `max(1, largest per-bin sum of k)`.
+
+### Chats
+
+`chatIndex(activity = [], summaries = new Map(), appSessions = [])` →
+`[{ id, title, cwd, lastAt, agentState }]`, one per id. Order: first appearance across
+`activity`, then `summaries.values()`, then `appSessions`. Defaults:
+`title ''`, `cwd null`, `lastAt 0`, `agentState null`. Merge rules, applied in that
+source order:
+- `activity` entry: `title = a.title || ''`, `cwd = a.cwd ?? null`,
+  `lastAt = a.lastAt ?? 0`.
+- summary: `title = s.title || previous title || ''`, `cwd = previous cwd ?? s.cwd ?? null`,
+  `lastAt = max(previous, s.lastAt ?? 0)`.
+- app session (`{ id, name, title, cwd, ts, agentState }`):
+  `title = name || previous title || s.title || ''`,
+  `cwd = previous cwd ?? s.cwd ?? null`, `lastAt = max(previous, ts ?? 0)`,
+  `agentState = s.agentState ?? null`.
+- An empty final title becomes `id.slice(0, 8)`.
+
+`groupByCwd(chats)` → `[{ cwd, lastAt, chats }]`. One group per distinct `cwd`
+(`null` is its own group). Inside a group, `lastAt` descending. Group `lastAt` = its
+first chat's `lastAt`. Groups sorted by `lastAt` descending.
+
+### Summary facts
+
+Input `s` is a `SessionSummary` (contract above). Missing `files`, `pushes`, `dirs`
+count as empty.
+
+`modifiedFiles(s)` → `files` whose `operation` is a key of `OP_MARK` (excludes `read`,
+`unknown`).
+
+`facts(s)` → `{ files, pushes }`: `files` = number of distinct `path ?? expression`
+among `modifiedFiles(s)`; `pushes` = number of pushes with `status === 'succeeded'`.
+
+`factsText(s)` → `` `${plural(files, 'file')} · ${plural(pushes, 'push', 'pushes')}` ``,
+e.g. `'1 file · 0 pushes'`.
+
+`dirGroups(s)` → `[{ dir, lastAt, count, ops, list }]` from `modifiedFiles(s)`.
+- Group key `dir`: the text of `path` before its last `/` (`'/'` when that is empty or
+  there is no `/`); `null` when `path` is null.
+- `lastAt`: the `lastAt` of the `s.dirs` entry with the same `dir`; without one, the
+  largest file `timestamp` in the group, or `null` if none is set.
+- `count`: distinct `path ?? expression` in the group.
+- `ops`: distinct `OP_MARK` letters in first-seen order, joined (e.g. `'AM'`).
+- `list`: one line per file, in input order, `` `${OP_MARK[op]} ${path ?? expression}` ``,
+  joined with `'\n'`.
+- Order: `dir === null` last; otherwise `lastAt` descending (`null` as 0).
+
+`pushTarget(p)` → `` `${remote ?? '?'} → ${branch ?? (tag ? 'tag ' + tag : '?')}` ``,
+e.g. `'origin → main'`, `'? → ?'`, `'origin → tag v1'`.
+
+`pushStatus(p)` → `status` with every `_` replaced by a space (`'up to date'`,
+`'dry run'`).
+
+### Running tasks
+
+`runningTasks(summaries)` (any iterable of summaries) → every `running` task as
+`{ ...task, chatId: summary.id }`, sorted by `startedAt` descending (missing as 0).
+
+### Harness status
+
+`mcpCounts(mcps)` → object with every `MCP_STATES` key (0 when absent) plus a key for
+any other state seen; value = number of servers in that state.
+
+`mcpVisible(mcps, state, filter)` → servers where `state === 'all'` or `m.state ===
+state`, and `m.name` contains `filter` case-insensitively; sorted by the state's index
+in `MCP_STATES` (unknown states last), then `name.localeCompare`.
+
+`mcpStateLabel(state)` → `'need auth'` for `'needs auth'`, else `state` unchanged.

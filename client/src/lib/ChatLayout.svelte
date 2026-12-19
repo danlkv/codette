@@ -20,6 +20,7 @@
   import SessionSidebar from './SessionSidebar.svelte';
   import FileView from './FileView.svelte';
   import DiffView from './DiffView.svelte';
+  import Dashboard from './Dashboard.svelte';
 
   let { token, accounts = [], activeIdx = 0, encKey = null, keysLoaded = false, onLogout, onSwitch, onAddAccount } = $props();
 
@@ -109,6 +110,7 @@
   let sysCounter = 0;
 
   let sidebarOpen = $state(true);
+  let dashboardOpen = $state(false);   // replaces the chat area; the session stays loaded underneath
   $effect(() => { if (window.innerWidth > 640) saveSettings('sidebarOpen', sidebarOpen); });
   let hostCwd = $state(null);
   let fileViewPath = $state(null);
@@ -591,6 +593,7 @@
   }
 
   function handleSelect(id) {
+    dashboardOpen = false;
     fileViewPath = null;
     diffViewCommit = null; diffViewFile = null;
     switchSession(id);
@@ -598,6 +601,7 @@
   }
 
   function handleNewSession(cwd, settings = null) {
+    dashboardOpen = false;
     pendingCwd = cwd || null;
     pendingSettings = settings;
     fileViewPath = null;
@@ -639,7 +643,8 @@
   <header>
     <button class="sidebar-toggle" onclick={() => sidebarOpen = !sidebarOpen}
       title="Toggle sessions" aria-pressed={sidebarOpen}>☰</button>
-    <span class="brand">codette</span>
+    <button class="brand" onclick={() => dashboardOpen = !dashboardOpen}
+      title={dashboardOpen ? 'Close dashboard' : 'Open dashboard'} aria-pressed={dashboardOpen}>codette</button>
     <span class="session-title">{sessionTitle}</span>
     <div class="indicators">
       <span class="dot" class:on={$hostStatus === 'connected'}>host</span>
@@ -754,7 +759,13 @@
       onFileOpen={handleFileOpen}
       onDiffOpen={handleDiffOpen}
     />
-    <div class="chat">
+    {#if dashboardOpen}
+      <Dashboard {token} sessions={$sessions}
+        onClose={() => dashboardOpen = false}
+        onOpen={handleSelect}
+        onNew={cwd => handleNewSession(cwd, { inlineFiles: getSettings('inlineFiles'), htmlRender: getSettings('htmlRender') })} />
+    {/if}
+    <div class="chat" class:hidden={dashboardOpen}>
       {#if diffViewCommit || diffViewFile}
         <DiffView
           sessionId={$currentSessionId}
@@ -809,7 +820,7 @@
   .body { display: flex; flex: 1; overflow: hidden; position: relative; }
   .chat { display: flex; flex-direction: column; flex: 1; overflow: hidden; }
   .chat-main { display: flex; flex-direction: column; flex: 1; overflow: hidden; }
-  .chat-main.hidden { display: none; }
+  .chat-main.hidden, .chat.hidden { display: none; }
 
   .backdrop { display: none; }
   @media (max-width: 640px) {
@@ -834,7 +845,11 @@
   }
   .sidebar-toggle:hover { color: var(--text-muted); }
   .sidebar-toggle[aria-pressed="true"] { color: var(--accent); }
-  .brand { color: var(--accent); font-weight: 600; font-size: .88rem; }
+  .brand {
+    background: none; border: none; padding: 0; cursor: pointer; font: inherit;
+    color: var(--accent); font-weight: 600; font-size: .88rem;
+  }
+  .brand:hover, .brand[aria-pressed="true"] { color: var(--accent-light); text-decoration: underline; text-underline-offset: 3px; }
   .session-title {
     flex: 1; text-align: center;
     font-size: .78rem; color: var(--text-dim);
