@@ -141,15 +141,17 @@ activity(items) /* → [hourStart, count][] */
 |---|---|
 | `id`, `harness` | as passed |
 | `cwd` | first non-null item `cwd` |
-| `title` | text of the last `ai-title` event, else first prompt cut to 80 chars, else `''` |
+| `title` | text of the last `custom-title` event, else of the last `ai-title` event, else first prompt cut to 80 chars, else `''` |
 | `startedAt`, `lastAt` | first and last item timestamps |
 | `prompts` | timestamps from the `prompts` filter |
 | `files`, `pushes`, `tasks` | that filter's findings |
 | `dirs` | `[{ dir, lastAt }]`: directory of each `files` finding with operation not `read`/`unknown` (`dir` of the resolved path; `null` when unresolved), latest first, `null` last |
 | `running` | `tasks` with `endedAt === null` and session `lastAt` within 30 min of `now` |
 
-For `title`, the Claude reader emits `ai-title` events as `other` items with `type:
-'ai-title'` and an extra `text` field (the event's `aiTitle`).
+For `title`, the Claude reader emits `ai-title` and `custom-title` events as `other` items
+with that `type` and an extra `text` field (the event's `aiTitle` / `customTitle`).
+`custom-title` is the user's rename (`/rename`). The client puts codette's own session name
+before `title`.
 
 `activity`: prompt counts per hour, `hourStart` = timestamp floored to a whole UTC hour,
 ascending, zero-count hours omitted.

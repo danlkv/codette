@@ -33,6 +33,21 @@ test('title is the text of the last ai-title item', () => {
   assert.equal(s.title, 'b');
 });
 
+const ct = (t) => other('custom-title', { text: t });
+const at = (t) => other('ai-title', { text: t });
+
+test('title precedence: custom-title over ai-title over first prompt', () => {
+  assert.equal(sum(items(prompt('p'), at('a'), ct('c'))).title, 'c');
+  assert.equal(sum(items(prompt('p'), ct('c'), at('a'))).title, 'c');   // order does not matter
+  assert.equal(sum(items(prompt('p'), ct('c'))).title, 'c');
+  assert.equal(sum(items(prompt('p'), at('a'))).title, 'a');
+  assert.equal(sum(items(ct('c'))).title, 'c');
+});
+
+test('title: last custom-title wins', () => {
+  assert.equal(sum(items(ct('c'), at('a'), ct('d'))).title, 'd');
+});
+
 test('without ai-title, title is the first prompt', () => {
   const s = sum(items(prompt('<x>', { meta: true }), reply('r'), prompt('a'), prompt('b')));
   assert.equal(s.title, 'a');

@@ -73,6 +73,7 @@ function blockItem(block, ev, base) {
 
 function eventItems(ev, base) {
   if (ev.type === 'ai-title') return [{ ...base, kind: 'other', type: 'ai-title', text: ev.aiTitle ?? '' }];
+  if (ev.type === 'custom-title') return [{ ...base, kind: 'other', type: 'custom-title', text: ev.customTitle ?? '' }];
   if (ev.type === 'queue-operation' && ev.operation === 'enqueue' && isNotification(ev.content)) {
     return [{ ...base, kind: 'other', type: ev.type, notification: notification(ev.content) }];
   }

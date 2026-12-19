@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import claude from './claude.js';
 import { readers } from './index.js';
 import {
-  user, assistant, toolResult, aiTitle, jsonl, text, thinking, toolUse, queueOp,
+  user, assistant, toolResult, aiTitle, jsonl, text, thinking, toolUse, queueOp, customTitle,
 } from '../helpers.test.js';
 
 const read = (...lines) => claude.read(jsonl(...lines));
@@ -108,6 +108,13 @@ test('ai-title -> other with type ai-title and text', () => {
   const it = one(aiTitle('a'));
   assert.equal(it.kind, 'other');
   assert.equal(it.type, 'ai-title');
+  assert.equal(it.text, 'a');
+});
+
+test('custom-title -> other with type custom-title and text', () => {
+  const it = one(customTitle('a'));
+  assert.equal(it.kind, 'other');
+  assert.equal(it.type, 'custom-title');
   assert.equal(it.text, 'a');
 });
 

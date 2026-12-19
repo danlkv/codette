@@ -42,6 +42,7 @@ export const toolResult = (id, content, { isError = false, ...o } = {}) =>
   user([resultBlock(id, content, isError)], o);
 
 export const aiTitle = (t) => JSON.stringify({ type: 'ai-title', aiTitle: t, sessionId: 's' });
+export const customTitle = (t) => JSON.stringify({ type: 'custom-title', customTitle: t, sessionId: 's' });
 
 /** queue-operation event (no envelope beyond timestamp and sessionId). */
 export const queueOp = (operation, content, { t = 0 } = {}) => JSON.stringify(

@@ -8,6 +8,7 @@ General UI principles
 - no redundancy
 - no 1-px extra scrollbars
 - color-coding should be carried through UI, consistent for a colored item.
+- different kinds of information get different sections.
 
 ## UI
 
@@ -45,6 +46,8 @@ Provision for future: agents messages, git commits, lines written (choose what t
 
 List of chats, grouped by project (workdir).
 Click focuses a chat.
+Chat title: name given by user (codette rename, then harness rename e.g. `/rename`), else
+harness-generated title, else first prompt.
 
 Focused: 
 - expand lists directories worked, sorted by recency and last-touched display.
