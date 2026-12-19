@@ -39,6 +39,7 @@ export function terminal(t, home, args, cwd = home) {
         }
         await Promise.race([once(child.stdout, 'data'), exit]);
       }
+      return output;
     },
     async failed() {
       const [code] = await exit;

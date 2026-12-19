@@ -48,6 +48,10 @@ export class AcpMultiplexer {
     return this.#adapter.close();
   }
 
+  hasSession(id) {
+    return this.#sessions.has(id);
+  }
+
   // A standalone host can open a session before the first device subscribes.
   createSession() {
     return this.#create();

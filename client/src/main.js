@@ -5,5 +5,7 @@ import 'katex/dist/katex.min.css';
 import './mermaid.css';
 import { mount } from 'svelte';
 import App from './App.svelte';
-const app = mount(App, { target: document.getElementById('app') });
+import LocalWorkspace from './lib/LocalWorkspace.svelte';
+const local = document.querySelector('meta[name="codette-mode"]')?.content === 'local';
+const app = mount(local ? LocalWorkspace : App, { target: document.getElementById('app') });
 export default app;

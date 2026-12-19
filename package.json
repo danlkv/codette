@@ -12,6 +12,7 @@
     "test:adapters": "node --test tests/acp/adapters/*.node.js",
     "test:agent-picker": "npm run build --prefix client && node --test tests/acp/agents.browser.js",
     "cli": "node cli/index.js",
+    "test:web": "npm run build --prefix client && node --test tests/acp/web.integration.js",
     "test:cli": "node --test tests/acp/cli.integration.js"
   },
   "devDependencies": {

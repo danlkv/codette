@@ -8,9 +8,10 @@ From the repository root, run `npm ci` and `npm run test:acp`. This uses the ACP
 
 - **Terminal handoff.** Run `npm ci --prefix host` and `npm run test:cli` on Unix. The tests start a host with the offline demo agent and join through named and automatic sockets. They check that a question survives the last terminal leaving. The relay integration test in `npm run test:unit` also joins a named socket while the host is connected to the relay.
 - **Real adapter checks.** Run `npm ci --prefix adapters` and `npm run test:adapters`. The separate lockfile keeps agent binaries out of the ordinary test install. Each test uses a temporary home and workspace without account credentials. Two simultaneous chats open one Claude session. A third rejoins it after both exit. Codex requires authentication to list sessions. These checks do not submit prompts to a model.
+- **Local web.** Run `npm ci --prefix client` and `npm run test:web` with Playwright Chromium installed. This builds the app, checks HTTP authorization, history paging, Git, path restrictions and cache revalidation, then exercises WebSocket and terminal handoff. Chromium opens saved history, previews a file and negotiates ACP on the local socket.
 - **Browser check.** Run `npm ci --prefix client`, install Playwright Chromium if needed, then run `npm run test:agent-picker`. A scripted host advertises Claude and Codex. The test checks the selection sent with the first prompt and the agent labels. The production host advertises only Claude.
 
-The prototype uses one workspace per mux. The adapter handles ACP over stdio. The mux uses the SDK for per-connection request IDs and cancellation. The mux lists sessions created during its lifetime. A joining client gets a snapshot of messages, tool calls and foreground state. The mux refuses a full replay when it encounters unsupported updates or exceeds its replay budget. Stopping the host ends the session. The host can serve a local socket and the production relay at the same time. Browser sessions still use the original host backend. The relay does not yet carry ACP channels.
+The prototype uses one workspace per mux. The adapter handles ACP over stdio. The mux uses the SDK for per-connection request IDs and cancellation. The mux lists sessions created during its lifetime. A joining client gets a snapshot of messages, tool calls and foreground state. The mux refuses a full replay when it encounters unsupported updates or exceeds its replay budget. Stopping the host ends the session. The host can serve a local socket and the production relay at the same time. Relay browser sessions still use the original host backend. The relay does not yet carry ACP channels.
 
 ### Claude questions
 
@@ -27,9 +28,25 @@ The headless client and the mux each send `capabilities.elicitation.form: {}` in
 
 ### Serving the browser
 
-Extract static asset serving, browser WebSocket upgrades and HTTP routes from [the server](../server/src/index.js) into `serveCodette()`. Keep enrollment and host registration in the relay. Package the built Svelte assets with both entry points. The local listener and [Unix socket](../host/socket.js) must share the host’s workspace runtime even when a browser connects first.
+[The web module](../web/index.js) serves the Svelte build and accepts authenticated HTTP and WebSocket requests. [The local host](../host/local.js) supplies its dependencies. Run `./host/index.js --local --web --agent demo --port 0` after building the client. The browser view shows saved text, files and Git data. Live terminal and WebSocket clients share a lazy workspace runtime. Either client can connect first.
 
-Move the file, Git and history handlers in [the host](../host/index.js) behind functions that check the caller’s access and resolve the workspace from trusted session state. Call those functions directly for local HTTP and through host RPC for remote HTTP. Keep the HTTP routes, validators and browser tests common to both.
+```js
+import { serveCodette } from './web/index.js'
+
+const web = await serveCodette({
+  hostname: '127.0.0.1', port: 0, local: true,
+  authenticate, connectAgent, history, workspace,
+})
+// web.address.port is the bound port.
+await web.close()
+```
+
+- `authenticate(request)` returns the caller’s identity or a falsy value. The local listener checks the host and origin. HTTP data requests use a bearer token. Browsers open `/ws` with the protocols `['acp', 'codette.' + token]`. The server selects only `acp`.
+- `connectAgent(identity, socket)` receives a fresh WebSocket per device. [The ACP stream](../shared/acp/websocket.js) carries one JSON-RPC message per text frame. Closing the web listener leaves the caller’s runtime intact.
+- `history.list(identity)` returns the archive index. `history.page(params, identity)` reads one page. [The archive](../host/history.js) matches the recorded working directory to the local workspace.
+- [Workspace handlers](../host/workspace.js) receive request parameters and identity. Local HTTP resolves `workspace` to the host root for reads before any session exists. The host also accepts live session IDs and saved conversation IDs in that root. Git reads require a repository rooted there. The production host invokes the same services over RPC with its own access policy.
+
+The relay still owns its Express routes and browser transport. When it adopts `serveCodette()`, keep enrollment and host registration in the relay and provide per-device channels and host RPCs instead of direct service calls.
 
 ### History handoff
 

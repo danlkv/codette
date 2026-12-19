@@ -19,6 +19,7 @@ COPY server/ ./
 COPY shared/ /app/shared/
 COPY host/ /app/host/
 COPY cli/ /app/cli/
+COPY web/ /app/web/
 COPY adapters/ /app/adapters/
 COPY package*.json /app/
 COPY install.sh /app/install.sh

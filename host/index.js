@@ -3,13 +3,15 @@
 // Copyright 2026 Danylo Lykov
 
 import { parseArgs } from 'node:util';
-import { serveSocket } from './socket.js';
+import { startLocalServices } from './local.js';
+import { createHistory, stripThinking } from './history.js';
+import { createWorkspace } from './workspace.js';
 import { execSync, execFileSync } from 'child_process';
 import { createSpawnSession, createSdkSession, fetchSupportedModels } from './session.js';
 import { randomBytes } from 'crypto';
-import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync, unlinkSync, existsSync } from 'fs';
+import { readFileSync, writeFileSync, mkdirSync, statSync, unlinkSync, existsSync } from 'fs';
 import { homedir } from 'os';
-import { join, resolve, relative, isAbsolute } from 'path';
+import { join } from 'path';
 import { SignJWT } from 'jose';
 import { ClaudeRenderer, toolSummary } from './renderer.js';
 import { RpcServer } from './rpc.js';
@@ -49,6 +51,8 @@ function parseCliFlags() {
         'permission-mode': { type: 'string' },
         'no-dir-privacy': { type: 'boolean' },
         local: { type: 'boolean' },
+        web: { type: 'boolean' },
+        port: { type: 'string' },
         socket: { type: 'string' },
         agent: { type: 'string' },
         version: { type: 'boolean', short: 'v' },
@@ -57,6 +61,7 @@ function parseCliFlags() {
     });
     if (positionals.length && !['login', 'update'].includes(positionals[0]))
       throw new Error('Unknown command: ' + positionals[0]);
+    if (values.port !== undefined && !values.web) throw new Error('Use --port with --web');
     return { ...values, permissionMode: values['permission-mode'] };
   } catch (error) {
     console.error('codette:', error.message);
@@ -65,9 +70,9 @@ function parseCliFlags() {
 }
 
 const _cli = parseCliFlags();
-async function startLocalChat() {
+async function startListeners() {
   try {
-    return await serveSocket(_cli);
+    return await startLocalServices(_cli, loadNames);
   } catch (error) {
     console.error('codette:', error.message);
     process.exit(1);
@@ -89,7 +94,9 @@ if (_cli.help) {
        codette update           Pull latest source + reinstall dependencies
 
 Options:
-  --local               Serve terminal clients without a relay or login
+  --local               Run without a relay or login
+  --web                 Serve the browser on 127.0.0.1
+  --port <number>       Web port (default 3000, 0 selects a free port)
   --socket <name>       Name the local socket (default: current workspace)
   --agent <name>        Local chat agent: claude (default), codex or demo
   -s, --server <url>    Server WebSocket URL
@@ -113,8 +120,30 @@ Legacy env vars also supported: SERVER_URL, CLIENT_USERNAME, CLIENT_PASSWORD
   process.exit(0);
 }
 
+// ── App data directory ────────────────────────────────────────────────────────
+function getDataDir() {
+  if (process.env.CODETTE_DATA_HOME) return process.env.CODETTE_DATA_HOME;
+  if (process.env.XDG_DATA_HOME) return join(process.env.XDG_DATA_HOME, APP_NAME);
+  if (process.platform === 'win32') return join(process.env.APPDATA || homedir(), APP_NAME);
+  if (process.platform === 'darwin') return join(homedir(), 'Library', 'Application Support', APP_NAME);
+  return join(homedir(), '.local', 'share', APP_NAME);
+}
+const DATA_DIR   = getDataDir();
+const NAMES_FILE = join(DATA_DIR, 'session-names.json');
+
+function loadNames() {
+  try { return JSON.parse(readFileSync(NAMES_FILE, 'utf8')); } catch { return {}; }
+}
+
+function saveName(id, name) {
+  const names = loadNames();
+  if (name) names[id] = name; else delete names[id];
+  mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  writeFileSync(NAMES_FILE, JSON.stringify(names, null, 2));
+}
+
 if (_cli.local && !['login', 'update'].includes(process.argv[2])) {
-  const close = await startLocalChat();
+  const close = await startListeners();
   await new Promise(resolve => {
     process.once('SIGINT', resolve);
     process.once('SIGTERM', resolve);
@@ -142,7 +171,6 @@ const CLIENT_USERNAME = _cli.username
 const CLIENT_PASSWORD = _cli.password
   || process.env.CODETTE_PASSWORD || process.env.CLIENT_PASSWORD
   || _creds.password || 'changeme';
-const CLAUDE_DIR       = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
 const E2E_ENABLED      = process.env.E2E !== '0';
 // Client-originated types that must arrive encrypted under e2e. Server-initiated
 // reads (get_*, auth_*) flow plaintext — their routing fields are server-built.
@@ -152,28 +180,6 @@ const E2E_REQUIRED_TYPES = new Set([
 ]);
 const TRACE            = process.env.CODETTE_TRACE === '1';
 function trace(obj) { if (TRACE) process.stdout.write('TRACE ' + JSON.stringify(obj) + '\n'); }
-
-// ── App data directory ────────────────────────────────────────────────────────
-function getDataDir() {
-  if (process.env.CODETTE_DATA_HOME) return process.env.CODETTE_DATA_HOME;
-  if (process.env.XDG_DATA_HOME) return join(process.env.XDG_DATA_HOME, APP_NAME);
-  if (process.platform === 'win32') return join(process.env.APPDATA || homedir(), APP_NAME);
-  if (process.platform === 'darwin') return join(homedir(), 'Library', 'Application Support', APP_NAME);
-  return join(homedir(), '.local', 'share', APP_NAME);
-}
-const DATA_DIR   = getDataDir();
-const NAMES_FILE = join(DATA_DIR, 'session-names.json');
-
-function loadNames() {
-  try { return JSON.parse(readFileSync(NAMES_FILE, 'utf8')); } catch { return {}; }
-}
-
-function saveName(id, name) {
-  const names = loadNames();
-  if (name) names[id] = name; else delete names[id];
-  mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-  writeFileSync(NAMES_FILE, JSON.stringify(names, null, 2));
-}
 
 // ── Host keypair ──────────────────────────────────────────────────────────────
 const HOST_KEY_PATH = join(DATA_DIR, 'host-key.pem');
@@ -225,6 +231,11 @@ if (process.argv[2] === 'update') {
     for (const dir of ['', 'host', 'adapters']) {
       execFileSync('npm', ['ci', '--omit=dev'], { cwd: join(installDir, dir), stdio: 'inherit' });
     }
+    const clientDir = join(installDir, 'client');
+    if (existsSync(join(clientDir, 'package.json'))) {
+      execFileSync('npm', ['ci', '--include=dev'], { cwd: clientDir, stdio: 'inherit' });
+      execFileSync('npm', ['run', 'build'], { cwd: clientDir, stdio: 'inherit' });
+    }
     process.stdout.write('Update complete.\n');
   } catch (e) {
     process.stderr.write(`Update failed: ${e.message}\n`);
@@ -272,99 +283,18 @@ function log(level, msg, data = null) {
 
 
 // ── Session tracking ──────────────────────────────────────────────────────────
-const sessionMetaCache = new Map(); // filePath → { mtime, title, msgCount }
-
-// Claude session IDs are UUIDs; anything else is a traversal attempt.
-const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function findSessionFile(sessionId) {
-  if (!sessionId || !SESSION_ID_RE.test(sessionId)) return null;
-  const claudeDir = join(CLAUDE_DIR, 'projects');
-  try {
-    for (const project of readdirSync(claudeDir)) {
-      const projectDir = join(claudeDir, project);
-      const file = join(projectDir, `${sessionId}.jsonl`);
-      const rel = relative(projectDir, file);
-      if (rel.startsWith('..') || isAbsolute(rel)) continue;
-      try { readFileSync(file); return file; } catch {}
-    }
-  } catch {}
-  return null;
-}
-
-function getSessionCwd(sessionId) {
-  const file = findSessionFile(sessionId);
-  if (!file) return null;
-  try {
-    const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean);
-    for (const line of lines.slice(0, 10)) {
-      try {
-        const ev = JSON.parse(line);
-        if (ev.cwd) return ev.cwd;
-      } catch {}
-    }
-  } catch {}
-  return null;
-}
-
-function listSessions() {
-  const claudeDir = join(CLAUDE_DIR, 'projects');
-  const sessions = [];
-  const activeIds = new Set(agents.keys());
-  const names = loadNames();
-  try {
-    for (const project of readdirSync(claudeDir)) {
-      const projectDir = join(claudeDir, project);
-      try {
-        for (const file of readdirSync(projectDir)) {
-          if (!file.endsWith('.jsonl')) continue;
-          const id = file.replace('.jsonl', '');
-          const filePath = join(projectDir, file);
-          let title = '', ts = 0, msgCount = 0, cwd = null;
-          try {
-            ts = statSync(filePath).mtimeMs;
-            const cached = sessionMetaCache.get(filePath);
-            if (cached && cached.mtime === ts) {
-              ({ title, msgCount, cwd } = cached);
-            } else {
-              const lines = readFileSync(filePath, 'utf8').split('\n').filter(Boolean);
-              for (const line of lines) {
-                try {
-                  const ev = JSON.parse(line);
-                  if (!cwd && ev.cwd) cwd = ev.cwd;
-                  if (ev.type === 'user' && typeof ev.message?.content === 'string' && ev.message.content.trim()) {
-                    if (!title) title = ev.message.content.slice(0, 80);
-                    msgCount++;
-                  } else if (ev.type === 'assistant' && ev.message?.stop_reason) {
-                    msgCount++;
-                  }
-                } catch {}
-              }
-              sessionMetaCache.set(filePath, { mtime: ts, title, msgCount, cwd });
-            }
-          } catch {}
-          const sess = agents.get(id);
-          const agentState = sess ? (sess.streaming ? 'running' : 'idle') : null;
-          sessions.push({ id, agentId: 'claude', title, ts, agentState, msgCount, cwd, ...(names[id] && { name: names[id] }) });
-        }
-      } catch {}
-    }
-  } catch {}
-  return sessions.sort((a, b) => b.ts - a.ts);
-}
-
-// ── Strip thinking blocks before sending to server ────────────────────────────
-function stripThinking(lines) {
-  if (!lines?.length) return lines || [];
-  return lines.map(line => {
-    let ev;
-    try { ev = JSON.parse(line); } catch { return line; }
-    if (ev.type !== 'assistant' || !Array.isArray(ev.message?.content)) return line;
-    const filtered = ev.message.content.filter(b => b.type !== 'thinking');
-    if (filtered.length === ev.message.content.length) return line;
-    return JSON.stringify({ ...ev, message: { ...ev.message, content: filtered } });
-  });
-}
+const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
+const history = createHistory({
+  claudeDir: CLAUDE_DIR,
+  loadNames,
+  stateFor(id) {
+    const session = agents.get(id);
+    return session ? (session.streaming ? 'running' : 'idle') : null;
+  },
+});
+const listSessions = history.list;
+const getSessionCwd = id => history.find(id)?.cwd;
+const findSessionFile = id => history.find(id)?.file;
 
 // ── Outbound WS wrapper ───────────────────────────────────────────────────────
 // Per-field encryption: `type` stays plaintext for server routing; all other
@@ -574,18 +504,7 @@ rpc.encryptResult = async (result, type) => {
 };
 
 const ALLOWED_PREFIXES = ['/tmp'];
-function resolveFsPath(p, sessionCwd) {
-  if (!p) return null;
-  if (p === '~' || p.startsWith('~/')) p = homedir() + p.slice(1);
-  return resolve(sessionCwd || '/', p);
-}
-function pathAllowed(p, sessionCwd) {
-  if (NO_DIR_PRIVACY) return true;
-  if (sessionCwd && (p === sessionCwd || p.startsWith(sessionCwd + '/'))) return true;
-  return ALLOWED_PREFIXES.some(prefix => p === prefix || p.startsWith(prefix + '/'));
-}
-
-// cwd allowlist for newly-spawned sessions; mirrors pathAllowed.
+// cwd allowlist for newly-spawned sessions.
 function cwdAllowed(cwd) {
   if (NO_DIR_PRIVACY) return true;
   if (!cwd) return false;
@@ -593,98 +512,6 @@ function cwdAllowed(cwd) {
   if (cwd === root || cwd.startsWith(root + '/')) return true;
   return ALLOWED_PREFIXES.some(prefix => cwd === prefix || cwd.startsWith(prefix + '/'));
 }
-
-rpc.register('get_fs', (msg) => {
-  const sessionCwd = getSessionCwd(msg.sessionId);
-  const path = resolveFsPath(msg.path, sessionCwd) || sessionCwd;
-  if (!path || !pathAllowed(path, sessionCwd)) throw new Error('path outside session cwd');
-  const entries = readdirSync(path, { withFileTypes: true })
-    .map(e => ({ name: e.name, path: join(path, e.name), isDir: e.isDirectory() }))
-    .sort((a, b) => (a.isDir !== b.isDir ? (a.isDir ? -1 : 1) : a.name.localeCompare(b.name)));
-  log('info', 'get_fs', { path, entries: entries.length });
-  return { entries };
-});
-
-const BINARY_MIME = {
-  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
-  webp: 'image/webp', bmp: 'image/bmp', ico: 'image/x-icon', avif: 'image/avif',
-  tiff: 'image/tiff', tif: 'image/tiff', svg: 'image/svg+xml',
-  pdf: 'application/pdf',
-};
-
-rpc.register('get_file', (msg) => {
-  const sessionCwd = getSessionCwd(msg.sessionId);
-  const filePath = resolveFsPath(msg.path, sessionCwd);
-  if (!filePath || !pathAllowed(filePath, sessionCwd)) {
-    log('error', 'get_file rejected', { raw: msg.path, resolved: filePath, cwd: sessionCwd });
-    throw new Error('path outside session cwd');
-  }
-  const ext = filePath.split('.').pop().toLowerCase();
-  const mimeType = BINARY_MIME[ext];
-  const buf = readFileSync(filePath);
-  const mtime = statSync(filePath).mtimeMs;
-  if (mimeType) {
-    if (buf.length > 10 * 1024 * 1024) throw new Error('file too large');
-    log('info', 'get_file binary ok', { path: filePath, size: buf.length, mimeType });
-    return { base64: buf.toString('base64'), mimeType, mtime };
-  }
-  if (buf.length > 512 * 1024) throw new Error('file too large');
-  if (buf.includes(0)) throw new Error('binary file');
-  log('info', 'get_file ok', { path: filePath, size: buf.length });
-  return { content: buf.toString('utf8'), mtime };
-});
-
-rpc.register('get_git_log', (msg) => {
-  const sessionCwd = getSessionCwd(msg.sessionId);
-  if (!sessionCwd) throw new Error('no cwd for session');
-  const logOut = execFileSync('git', ['log', '--format=%H|%s|%aI|%an', '-50'], { cwd: sessionCwd }).toString().trim();
-  const commits = logOut ? logOut.split('\n').map(line => {
-    const [hash, subject, date, author] = line.split('|');
-    return { hash: hash?.slice(0, 7), subject, date, author };
-  }) : [];
-  let branch = null;
-  try { branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: sessionCwd }).toString().trim(); } catch {}
-  log('info', 'get_git_log', { commits: commits.length, branch });
-  return { commits, branch };
-});
-
-rpc.register('get_git_status', (msg) => {
-  const sessionCwd = getSessionCwd(msg.sessionId);
-  if (!sessionCwd) throw new Error('no cwd for session');
-  const out = execFileSync('git', ['status', '--porcelain'], { cwd: sessionCwd }).toString();
-  const files = out.trim() ? out.trim().split('\n').map(l => ({
-    xy: l.slice(0, 2),
-    path: l.slice(3),
-  })) : [];
-  log('info', 'get_git_status', { files: files.length });
-  return { files };
-});
-
-rpc.register('get_git_file_diff', (msg) => {
-  const sessionCwd = getSessionCwd(msg.sessionId);
-  if (!sessionCwd) throw new Error('no cwd for session');
-  if (!msg.path) throw new Error('path required');
-  const MAX = 256 * 1024;
-  let diff = execFileSync('git', ['diff', 'HEAD', '--', msg.path], { cwd: sessionCwd, maxBuffer: MAX + 1 }).toString();
-  if (!diff.trim()) diff = execFileSync('git', ['diff', '--cached', '--', msg.path], { cwd: sessionCwd, maxBuffer: MAX + 1 }).toString();
-  log('info', 'get_git_file_diff', { path: msg.path, size: diff.length });
-  return { diff: diff.slice(0, MAX) };
-});
-
-rpc.register('get_git_diff', (msg) => {
-  const sessionCwd = getSessionCwd(msg.sessionId);
-  if (!sessionCwd) throw new Error('no cwd for session');
-  const MAX = 256 * 1024;
-  if (!msg.commit || !/^[0-9a-f]{4,40}$/.test(msg.commit)) throw new Error('invalid commit hash');
-  const diff = execFileSync('git', ['show', '--unified=3', msg.commit], { cwd: sessionCwd, maxBuffer: MAX + 1 }).toString();
-  const statOut = execFileSync('git', ['diff-tree', '--no-commit-id', '-r', '--numstat', msg.commit], { cwd: sessionCwd }).toString().trim();
-  const stat = statOut ? statOut.split('\n').map(l => {
-    const [added, deleted, path] = l.split('\t');
-    return { added: +added, deleted: +deleted, path };
-  }) : [];
-  log('info', 'get_git_diff', { commit: msg.commit, size: diff.length, files: stat.length });
-  return { diff: diff.slice(0, MAX), stat };
-});
 
 // ── Dashboard (doc/dashboard.spec.md) ───────────────────────────────────
 const HOST_STARTED_AT = Date.now();
@@ -695,31 +522,16 @@ rpc.register('get_session_summaries', (msg) => dashIndex.summaries({
 const harnessStatus = createHarnessStatus({ hostStartedAt: HOST_STARTED_AT });
 rpc.register('get_harness_status', () => harnessStatus.get());
 
-rpc.register('get_session_history', (msg) => {
-  const { sessionId, offset, limit } = msg;
-  const file = findSessionFile(sessionId);
-  let lines = [];
-  let totalLines = 0;
-  if (file) {
-    try {
-      const raw = readFileSync(file, 'utf8').trim().split('\n').filter(Boolean);
-      totalLines = raw.length;
-      if (limit != null && offset == null) {
-        lines = raw.slice(-limit);
-      } else if (offset != null && limit != null) {
-        lines = raw.slice(offset, offset + limit);
-      } else if (offset != null && offset > 0) {
-        lines = raw.slice(offset);
-      } else {
-        lines = raw;
-      }
-      log('info', `history sent (${lines.length} lines, offset ${offset ?? 0}, limit ${limit ?? 'none'}, total ${totalLines})`, { sessionId: String(sessionId).slice(0, 8) });
-    } catch (e) { log('error', `history read error: ${e.message}`); }
-  } else {
-    log('warn', `session file not found`, { sessionId: String(sessionId).slice(0, 8) });
-  }
-  return { lines: stripThinking(lines), totalLines };
+const workspace = createWorkspace({
+  cwdFor: getSessionCwd, extraRoots: ALLOWED_PREFIXES, unrestricted: NO_DIR_PRIVACY,
 });
+rpc.register('get_fs', workspace.fs);
+rpc.register('get_file', workspace.file);
+rpc.register('get_git_log', workspace.gitLog);
+rpc.register('get_git_status', workspace.gitStatus);
+rpc.register('get_git_file_diff', workspace.gitFileDiff);
+rpc.register('get_git_diff', workspace.gitDiff);
+rpc.register('get_session_history', msg => history.page(msg) ?? { lines: [], totalLines: 0 });
 
 rpc.register('set_session_name', (msg) => {
   if (!msg.sessionId) throw new Error('sessionId required');
@@ -1006,8 +818,8 @@ async function handleServerMessage(data) {
     }
 }
 
-const closeLocalChat = typeof process.getuid === 'function' || _cli.socket !== undefined
-  ? await startLocalChat() : undefined;
+const closeListeners = typeof process.getuid === 'function' || _cli.socket !== undefined || _cli.web
+  ? await startListeners() : undefined;
 
 serverTransport = new HostServerTransport({
   createUrl: createServerUrl,
@@ -1026,7 +838,7 @@ serverTransport.start();
 async function shutdown(code) {
   serverTransport.stop();
   for (const [, session] of agents) session.stop();
-  await closeLocalChat?.();
+  await closeListeners?.();
   process.exit(code);
 }
 process.once('SIGTERM', () => shutdown(0));

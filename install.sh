@@ -58,6 +58,11 @@ for dir in "$INSTALL_DIR" "$INSTALL_DIR/host" "$INSTALL_DIR/adapters"; do
   (cd "$dir" && npm ci --omit=dev --silent)
 done
 
+# Git installations build the UI. Server archives include the compiled assets.
+if [ -f "$INSTALL_DIR/client/package.json" ]; then
+  (cd "$INSTALL_DIR/client" && npm ci --include=dev --silent && npm run build --silent)
+fi
+
 # 3. Write config.json with the server URL
 mkdir -p "$CONFIG_DIR"
 cat > "$CONFIG_DIR/config.json" <<CFG

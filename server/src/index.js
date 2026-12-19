@@ -390,8 +390,12 @@ if (existsSync(hostDir)) {
     try {
       const tar = execFileSync('tar', [
         'czf', '-', '--exclude=node_modules', '-C', appRoot,
-        'host', 'shared', 'cli', 'adapters', 'package.json', 'package-lock.json',
-      ], { maxBuffer: 10 * 1024 * 1024 });
+        'host', 'shared', 'cli', 'adapters', 'web', 'package.json', 'package-lock.json',
+        ...(existsSync(path.join(clientDist, 'index.html')) ? ['client/dist'] : [
+          'client/package.json', 'client/package-lock.json', 'client/vite.config.js',
+          'client/index.html', 'client/src', 'client/public',
+        ]),
+      ], { maxBuffer: 20 * 1024 * 1024 });
       res.type('application/gzip').send(tar);
     } catch (e) {
       res.status(500).json({ error: 'Failed to create tarball' });

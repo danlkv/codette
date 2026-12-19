@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, lstat, realpath, stat } from 'node:fs/promises';
+import { mkdir, lstat, realpath } from 'node:fs/promises';
 import { createServer, createConnection } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -45,40 +45,15 @@ export async function connectSocket(name, cwd = process.cwd()) {
   }
 }
 
-export async function serveSocket({ socket: name, agent = 'claude', cwd = process.cwd() }) {
-  if (!['claude', 'codex', 'demo'].includes(agent)) throw new Error('Choose --agent claude, codex or demo');
-  cwd = await realpath(cwd);
-  if (!(await stat(cwd)).isDirectory()) throw new Error('Expected a workspace directory');
+export async function serveSocket({ socket: name, cwd }, connect) {
   const path = await socketPath(name, cwd);
   const peers = new Set();
-  let workspace;
-
-  // A relay-only host needn't launch an agent. Concurrent first connections share
-  // the same startup promise, and the session survives the last disconnect.
-  async function start() {
-    const { startWorkspace, socketStream } = await import('./acp.js');
-    const runtime = await startWorkspace(agent, cwd);
-    try {
-      await runtime.mux.createSession();
-      return { ...runtime, socketStream };
-    } catch (error) {
-      await runtime.close();
-      throw error;
-    }
-  }
   const server = createServer(async (socket) => {
     peers.add(socket);
     socket.on('error', () => socket.destroy());
     socket.on('close', () => peers.delete(socket));
     try {
-      workspace ??= start().catch((error) => {
-        workspace = undefined;
-        throw error;
-      });
-      const { mux, socketStream } = await workspace;
-      if (socket.destroyed) return;
-      const peer = mux.device().connect(socketStream(socket));
-      await peer.closed;
+      await connect(socket);
     } catch (error) {
       console.error('Local chat:', error.message);
     } finally {
@@ -99,7 +74,5 @@ export async function serveSocket({ socket: name, agent = 'claude', cwd = proces
   return async function close() {
     server.close();
     for (const peer of peers) peer.destroy();
-    const runtime = await workspace?.catch(() => undefined);
-    await runtime?.close();
   };
 }

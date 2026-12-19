@@ -26,6 +26,22 @@ flowchart LR
 
 Run the server anywhere reachable from the public internet (a $5/mo VPS works). Run the host on the machine where you want Claude to do real work. Open the client in any browser to drive it.
 
+## Local web access
+
+Run `codette --local --web` in a trusted workspace and open the private link
+printed by the host. It listens on `127.0.0.1:3000`. Use `--port 0` to pick a
+free port. The link grants access to the workspace and agent for the lifetime
+of the host. Keep it private. The app clears the token from the URL and keeps
+it in the current tab for reloads.
+
+The local browser view reads files, Git changes and text from saved Claude
+conversations in this workspace. It can do this without starting an agent.
+For live chat use `codette chat`. The web server exposes ACP over `/ws` on the
+same mux as the terminal. The Svelte chat UI still uses the relay protocol.
+
+Omit `--local` to serve the local view alongside a registered relay connection.
+The local token only works on the loopback listener.
+
 ## Local chat
 
 Run `codette --local` in a trusted workspace. In a second terminal, run
@@ -40,8 +56,7 @@ keeps running. Ctrl+C in the host terminal ends the session.
 | `codette` | `codette chat` in the same workspace | On |
 | `codette --socket work` | `codette chat --socket work` from any directory | On |
 
-The relay still serves browser sessions through the existing protocol. Terminal
-clients share one ACP session per host. The browser cannot join that session yet.
+Terminal clients share one ACP session per host. Relay chats are separate.
 
 Local chat requires Unix and Node 22 or later. The host uses a hash of the
 workspace’s canonical path for automatic discovery. Named sockets live at
@@ -61,7 +76,9 @@ form on one terminal. Only the complete answer is sent.
 
 ### Run from a checkout
 
-Run `npm ci`, `npm ci --prefix host` and `npm ci --prefix adapters` once. Use
+Run `npm ci`, `npm ci --prefix host` and `npm ci --prefix adapters` once.
+For `--web`, also run `npm ci --prefix client` and `npm run build --prefix client`.
+Use
 `./host/index.js` in place of `codette` to run this checkout. For a one-terminal
 development session, `npm run cli -- --agent demo` embeds the mux and stops it
 on exit. That development command also accepts `--mux unix:work` or
