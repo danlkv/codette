@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Danylo Lykov
 //
-// Summary invariants M1-M3 (doc/dashboard.contract.md "Invariants").
+// Summary invariants (doc/dashboard.contract.md "Invariants"): M3, and the summary side of M1.
+// The index side of M1 and M2 are in index.invariants.test.js.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { summarize, activity } from './summary.js';
+import { summarize } from './summary.js';
 import claude from './readers/claude.js';
 import { forAll } from './prop.test.js';
 import {
@@ -14,8 +15,7 @@ import {
 } from './helpers.test.js';
 
 const HOUR = 3_600_000;
-const MIN = 60_000;
-const opts = (now = 0) => ({ id: 's', harness: 'claude', home: '/h', now });
+const opts = () => ({ id: 's', harness: 'claude', home: '/h' });
 
 /** Items with generated timestamps (non-null, not ordered). */
 function transcript(R) {
@@ -35,36 +35,13 @@ function transcript(R) {
   }));
 }
 
-test('M1: activity counts sum to prompts.length; each prompt is in exactly one hour', async () => {
+test('M1: prompts are the eligible prompt timestamps, ascending, no nulls; summarize sets no running', async () => {
   await forAll(transcript, (xs) => {
     const s = summarize(xs, opts());
-    const hours = activity(xs);
-    assert.ok(!s.prompts.includes(null), 'null timestamp in prompts');
     const eligible = xs.filter((x) => x.kind === 'message' && x.role === 'user' && !x.meta && !x.sidechain && x.timestamp !== null);
-    assert.equal(s.prompts.length, eligible.length);
-    assert.equal(hours.reduce((n, [, k]) => n + k, 0), s.prompts.length);
-    const want = new Map();
-    for (const t of s.prompts) {
-      const h = Math.floor(t / HOUR) * HOUR;
-      want.set(h, (want.get(h) ?? 0) + 1);
-    }
-    assert.deepEqual(new Map(hours), want);
+    assert.deepEqual(s.prompts, eligible.map((x) => x.timestamp).sort((x, y) => x - y));
+    assert.ok(!s.running?.length, 'running set by summarize');
   }, { runs: 400 });
-});
-
-test('M2: running is a subset of open tasks, and empty when now - lastAt > 30 min', async () => {
-  await forAll(
-    (R) => ({ xs: transcript(R), dt: R.pick([-MIN, 0, 29 * MIN, 30 * MIN, 30 * MIN + 1, 31 * MIN, 5 * HOUR]) }),
-    ({ xs, dt }) => {
-      const lastAt = summarize(xs, opts()).lastAt;
-      if (lastAt === null) return;
-      const s = summarize(xs, opts(lastAt + dt));
-      const open = s.tasks.filter((t) => t.endedAt === null).map((t) => JSON.stringify(t));
-      for (const t of s.running) assert.ok(open.includes(JSON.stringify(t)), JSON.stringify(t));
-      if (dt > 30 * MIN) assert.deepEqual(s.running, []);
-    },
-    { runs: 400 },
-  );
 });
 
 test('M3: appending a custom-title item makes title equal its text', async () => {

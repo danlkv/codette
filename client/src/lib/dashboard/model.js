@@ -40,12 +40,9 @@ export function assignColors(chats, { slots = SLOTS, gap = 7 * DAY } = {}) {
   return out;
 }
 
-/** Color spans from `activity` entries: first prompt hour → lastAt. */
+/** Color spans from `activity` entries: startedAt (else lastAt) → lastAt. */
 export function activitySpans(activity) {
-  return activity.map(a => {
-    const first = a.hours?.length ? a.hours[0][0] : a.lastAt;
-    return { id: a.id, start: Math.min(first, a.lastAt), end: a.lastAt };
-  });
+  return activity.map(a => ({ id: a.id, start: a.startedAt ?? a.lastAt, end: a.lastAt }));
 }
 
 // ── Time formatting ──────────────────────────────────────────────────────────
@@ -56,13 +53,6 @@ export function relTime(ts, now) {
   if (s < 3600) return Math.round(s / 60) + 'm ago';
   if (s < 86400) return Math.round(s / 3600) + 'h ago';
   return Math.round(s / 86400) + 'd ago';
-}
-
-export function relUntil(ts, now) {
-  const s = Math.max(0, (ts - now) / 1000);
-  if (s < 3600) return 'in ' + Math.max(1, Math.round(s / 60)) + 'm';
-  if (s < 86400) return 'in ' + Math.round(s / 3600) + 'h';
-  return 'in ' + Math.round(s / 86400) + 'd';
 }
 
 export function exactTime(ts) {
@@ -102,7 +92,7 @@ export function yearLevel(k, max) {
 
 /**
  * Year heatmap: one cell per day from the Sunday ~1 year back to today.
- * Columns are weeks (Sun..Sat). Counts come from `activity` hours.
+ * Columns are weeks (Sun..Sat). Counts are `activity` prompts per local day.
  * Returns { start, weeks, max, months: [{col, label}],
  *           days: [{ t, col, row, total, level, chats: [[id, count]] (desc), week }] }.
  */
@@ -111,11 +101,11 @@ export function yearGrid(activity, now) {
   const s = new Date(today); s.setDate(s.getDate() - 364 - s.getDay());
   const start = s.getTime();
   const perDay = new Map();
-  for (const a of activity) for (const [h, c] of a.hours ?? []) {
-    if (h < start || !c) continue;
-    const k = dayStart(h);
+  for (const a of activity) for (const t of a.prompts ?? []) {
+    if (t < start) continue;
+    const k = dayStart(t);
     const m = perDay.get(k) ?? perDay.set(k, new Map()).get(k);
-    m.set(a.id, (m.get(a.id) ?? 0) + c);
+    m.set(a.id, (m.get(a.id) ?? 0) + 1);
   }
   const days = [];
   for (const d = new Date(start); d.getTime() <= today; d.setDate(d.getDate() + 1)) {
@@ -212,28 +202,16 @@ export function weekday(t) {
   return new Date(t).toLocaleDateString(undefined, { weekday: 'short' });
 }
 
-// ── Loaded ranges ───────────────────────────────────────────────────────────
+// ── Fetching summaries ──────────────────────────────────────────────────────
 
 /**
- * Ranges are [since, until) pairs; until = Infinity means no upper bound.
- * Returns a new list, sorted by since, with overlapping or touching ranges
- * merged. Empty ranges (until <= since) are dropped.
+ * Ids of activity entries active in [t0, t1) (start before t1, lastAt at or
+ * after t0), in activity order, plus focusId when set and not present.
  */
-export function addRange(ranges, range) {
-  const all = [...ranges, range].filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]);
-  const out = [];
-  for (const [a, b] of all) {
-    const last = out[out.length - 1];
-    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
-    else out.push([a, b]);
-  }
-  return out;
-}
-
-/** True when the union of `ranges` contains [since, until). Empty ranges are always covered. */
-export function rangeCovered(ranges, [since, until]) {
-  if (until <= since) return true;
-  return addRange(ranges, [0, 0]).some(([a, b]) => a <= since && until <= b);
+export function windowIds(activity, [t0, t1], focusId) {
+  const ids = activity.filter(a => (a.startedAt ?? a.lastAt) < t1 && a.lastAt >= t0).map(a => a.id);
+  if (focusId && !ids.includes(focusId)) ids.push(focusId);
+  return ids;
 }
 
 // ── Chats ────────────────────────────────────────────────────────────────────
@@ -300,9 +278,9 @@ function parentDir(p) {
 }
 
 /**
- * Directories worked: modified files grouped by parent directory, ordered by
- * the summary's `dirs` (latest first, unresolved last).
- * Returns [{ dir (null = unresolved), lastAt, count, ops, list }]
+ * Directories worked: modified files grouped by parent directory, latest file
+ * time first, unresolved last.
+ * Returns [{ dir (null = unresolved), lastAt (latest file timestamp or null), count, ops, list }]
  * where ops = distinct op marks ("AM") and list = "M /a/b" lines.
  */
 export function dirGroups(s) {
@@ -313,10 +291,9 @@ export function dirGroups(s) {
     e.files.push(f);
     if (f.timestamp != null) e.lastAt = e.lastAt == null ? f.timestamp : Math.max(e.lastAt, f.timestamp);
   }
-  const order = new Map((s.dirs ?? []).map((d, i) => [d.dir, { i, lastAt: d.lastAt }]));
   return [...m].map(([dir, e]) => ({
     dir,
-    lastAt: order.get(dir)?.lastAt ?? e.lastAt,
+    lastAt: e.lastAt,
     count: new Set(e.files.map(target)).size,
     ops: [...new Set(e.files.map(f => OP_MARK[f.operation]))].join(''),
     list: e.files.map(f => `${OP_MARK[f.operation]} ${target(f)}`).join('\n'),
@@ -345,11 +322,28 @@ export function runningTasks(summaries) {
 
 // ── Harness status ───────────────────────────────────────────────────────────
 
-export const MCP_STATES = ['failed', 'needs auth', 'pending', 'connected', 'disabled'];
-export const MCP_DOT = { 'connected': 'idle', 'needs auth': 'warn', 'pending': 'pending', 'failed': 'err', 'disabled': 'off' };
+/** MCP state (SDK value) → display label, status dot, sort rank (problems first). */
+export const MCP_STATE = {
+  'failed': { label: 'failed', dot: 'err', rank: 0 },
+  'needs-auth': { label: 'need auth', dot: 'warn', rank: 1 },
+  'pending': { label: 'pending', dot: 'pending', rank: 2 },
+  'connected': { label: 'connected', dot: 'idle', rank: 3 },
+  'disabled': { label: 'disabled', dot: 'off', rank: 4 },
+};
+
+/** Usage-limit window key (SDK value) → display label. */
+export const LIMIT_LABEL = { five_hour: '5h', seven_day: 'week' };
+
+export function mcpLook(state) {
+  return MCP_STATE[state] ?? { label: state, dot: 'off', rank: Infinity };
+}
+
+export function limitLabel(name) {
+  return LIMIT_LABEL[name] ?? name;
+}
 
 export function mcpCounts(mcps) {
-  const c = Object.fromEntries(MCP_STATES.map(s => [s, 0]));
+  const c = Object.fromEntries(Object.keys(MCP_STATE).map(s => [s, 0]));
   for (const m of mcps) c[m.state] = (c[m.state] ?? 0) + 1;
   return c;
 }
@@ -357,13 +351,8 @@ export function mcpCounts(mcps) {
 /** MCPs in `state` ('all' = any) whose name contains `filter`; problems first, then by name. */
 export function mcpVisible(mcps, state, filter) {
   const q = filter.toLowerCase();
-  const rank = s => { const i = MCP_STATES.indexOf(s); return i < 0 ? MCP_STATES.length : i; };
+  const rank = s => mcpLook(s).rank;
   return mcps
     .filter(m => (state === 'all' || m.state === state) && m.name.toLowerCase().includes(q))
-    .sort((a, b) => rank(a.state) - rank(b.state) || a.name.localeCompare(b.name));
-}
-
-/** Count label: "need auth" reads better than "needs auth" after a number. */
-export function mcpStateLabel(state) {
-  return state === 'needs auth' ? 'need auth' : state;
+    .sort((a, b) => (rank(a.state) === rank(b.state) ? 0 : rank(a.state) - rank(b.state)) || a.name.localeCompare(b.name));
 }

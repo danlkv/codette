@@ -2,7 +2,7 @@
 // Copyright 2026 Danylo Lykov
 //
 // Dashboard API invariants A1-A2 (doc/dashboard.contract.md "Invariants") and the
-// since/until query fix ("Fixes after review").
+// ids query fix ("Fixes after review").
 //
 // Boots the real server (child process) with a pre-seeded username binding, connects a
 // fake host over /host that answers RPCs with host/rpc.js RpcServer, and calls the
@@ -131,7 +131,7 @@ const BAD_AUTH = {
   },
   unknownUser: async () => `Bearer ${await chatJwt({ signer: other, username: 'v' })}`,
 };
-const QUERIES = ['', '?since=0', '?since=1&until=2&ids=a,b', '?ids=a'];
+const QUERIES = ['', '?ids=', '?ids=a,b', '?ids=a'];
 
 test('A1: no valid JWT -> no RPC and 401 (503 when the claimed user has no connected host)', async () => {
   const kinds = Object.keys(BAD_AUTH);
@@ -170,7 +170,7 @@ test('A2: with e2e on, decrypting the relayed response gives exactly the host ha
       (R) => ({ route: R.pick(ROUTES), value: { v: json(R, 3), activity: R.list((r) => json(r, 1), 0, 2) } }),
       async ({ route, value }) => {
         answer = value;
-        const { status, body } = await get(route, '?since=0', auth);
+        const { status, body } = await get(route, '?ids=a', auth);
         assert.equal(status, 200);
         assert.ok(body?.nonce && body?.ciphertext, `not encrypted: ${JSON.stringify(body)}`);
         assert.deepEqual(JSON.parse(await decrypt(e2eKey, body.nonce, body.ciphertext)), value);
@@ -183,25 +183,18 @@ test('A2: with e2e on, decrypting the relayed response gives exactly the host ha
   }
 });
 
-// ---- fix: since / until parsing ----
+// ---- fix: ids parsing ----
 
-const VALUES = [undefined, '', ' ', '\t', 'abc', '0', '5', '-3', '1e3', '1.5', 'NaN', 'Infinity'];
-const parsed = (v) => (v === undefined || v.trim() === '' || !Number.isFinite(Number(v)) ? null : Number(v));
-
-test('fix: the route forwards since/until, treating empty, blank or non-numeric values as missing', async () => {
+test('fix: the route splits ids on "," and drops empty parts; missing ids = []', async () => {
   const auth = `Bearer ${await chatJwt()}`;
   await forAll(
-    (R) => ({ since: R.pick(VALUES), until: R.pick(VALUES) }),
-    async ({ since, until }) => {
-      const qs = new URLSearchParams();
-      if (since !== undefined) qs.set('since', since);
-      if (until !== undefined) qs.set('until', until);
+    (R) => (R.bool(0.15) ? undefined : R.list((r) => r.pick(['', 'a', 'b', 'a b']), 0, 4).join(',')),
+    async (ids) => {
       received.length = 0;
-      const { status } = await get('/api/session_summaries', `?${qs}`, auth);
+      const { status } = await get('/api/session_summaries', ids === undefined ? '' : `?${new URLSearchParams({ ids })}`, auth);
       assert.equal(status, 200);
       assert.equal(received.length, 1);
-      assert.equal(received[0].since ?? null, parsed(since), 'since');
-      assert.equal(received[0].until ?? null, parsed(until), 'until');
+      assert.deepEqual(received[0].ids, ids === undefined ? [] : ids.split(',').filter((x) => x !== ''));
     },
     { runs: 14 },
   );

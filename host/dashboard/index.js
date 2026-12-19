@@ -9,7 +9,9 @@
 import { readdir, readFile, stat } from 'fs/promises';
 import { basename, join } from 'path';
 import { readers } from './readers/index.js';
-import { summarize, activity, runningTasks } from './summary.js';
+import { summarize } from './summary.js';
+
+const RUNNING_WINDOW = 30 * 60_000;
 
 // One directory at a time, so a large tree never blocks other host work for long.
 async function sessionFiles(projectsDir) {
@@ -25,14 +27,14 @@ async function sessionFiles(projectsDir) {
 }
 
 export function createIndex({ projectsDir, home, now = Date.now }) {
-  const cache = new Map();     // path → { version, summary, hours }
+  const cache = new Map();     // path → { version, summary }
   const inflight = new Map();  // path → { version, promise }; shared by concurrent calls
   const reader = readers.claude;
 
   async function parse(path, version) {
     const items = reader.read(await readFile(path, 'utf8'));
     const id = basename(path, '.jsonl');
-    const entry = { version, summary: summarize(items, { id, harness: reader.harness, home, now: now() }), hours: activity(items) };
+    const entry = { version, summary: summarize(items, { id, harness: reader.harness, home }) };
     if (inflight.get(path)?.version === version) cache.set(path, entry);  // a newer read may have started
     return entry;
   }
@@ -51,23 +53,25 @@ export function createIndex({ projectsDir, home, now = Date.now }) {
     return promise;
   }
 
-  // Active in [since, until): lastAt >= since and startedAt < until. No `since` → ids only.
-  const active = (s, since, until) =>
-    since != null && s.lastAt != null && s.lastAt >= since && (until == null || s.startedAt < until);
-
-  async function summaries({ since, until, ids = [] } = {}) {
+  async function summaries({ ids = [] } = {}) {
     const paths = await sessionFiles(projectsDir);
-    const entries = [];
+    const all = [];
     for (const path of paths) {
-      try { entries.push(await load(path)); } catch { cache.delete(path); }  // vanished or unreadable
+      try { all.push((await load(path)).summary); } catch { cache.delete(path); }  // vanished or unreadable
     }
     const present = new Set(paths);
     for (const path of cache.keys()) if (!present.has(path)) cache.delete(path);
+    // Unfinished tasks count as running only while the session was active recently.
     const t = now();
-    const all = entries.map(e => ({ ...e.summary, running: runningTasks(e.summary.tasks, e.summary.lastAt, t) }));
+    const recent = s => s.lastAt != null && t - s.lastAt <= RUNNING_WINDOW;
+    const wanted = new Set(ids), sessions = [];
+    for (const s of all) {
+      if (!wanted.delete(s.id)) continue;  // each requested id once
+      sessions.push({ ...s, running: recent(s) ? s.tasks.filter(t => t.endedAt === null) : [] });
+    }
     return {
-      activity: all.map((s, i) => ({ id: s.id, title: s.title, cwd: s.cwd, lastAt: s.lastAt, hours: entries[i].hours })),
-      sessions: all.filter(s => active(s, since, until) || ids.includes(s.id)),
+      activity: all.map(({ id, title, cwd, startedAt, lastAt, prompts }) => ({ id, title, cwd, startedAt, lastAt, prompts })),
+      sessions,
     };
   }
 

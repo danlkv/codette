@@ -133,8 +133,7 @@ Filters do not import each other. `host/dashboard/filters/index.js` exports the 
 ## Summary — `host/dashboard/summary.js`
 
 ```js
-summarize(items, { id, harness, home, now }) /* → SessionSummary */
-activity(items) /* → [hourStart, count][] */
+summarize(items, { id, harness, home }) /* → SessionSummary */
 ```
 
 `SessionSummary`:
@@ -145,40 +144,40 @@ activity(items) /* → [hourStart, count][] */
 | `cwd` | first non-null item `cwd` |
 | `title` | text of the last `custom-title` event, else of the last `ai-title` event, else first prompt cut to 80 chars, else `''` |
 | `startedAt`, `lastAt` | first and last item timestamps |
-| `prompts` | timestamps from the `prompts` filter |
+| `prompts` | timestamps from the `prompts` filter, ascending, nulls left out |
 | `files`, `pushes`, `tasks` | that filter's findings |
-| `dirs` | `[{ dir, lastAt }]`: directory of each `files` finding with operation not `read`/`unknown` (`dir` of the resolved path; `null` when unresolved), latest first, `null` last |
-| `running` | `tasks` with `endedAt === null` and session `lastAt` within 30 min of `now` |
+
+`running` is not set by `summarize`; the index adds it (see Index).
 
 For `title`, the Claude reader emits `ai-title` and `custom-title` events as `other` items
 with that `type` and an extra `text` field (the event's `aiTitle` / `customTitle`).
 `custom-title` is the user's rename (`/rename`). The client puts codette's own session name
 before `title`.
 
-`activity`: prompt counts per hour, `hourStart` = timestamp floored to a whole UTC hour,
-ascending, zero-count hours omitted.
-
 ## Index — `host/dashboard/index.js`
 
 ```js
 createIndex({ projectsDir, home, now = Date.now }) /* → { summaries(query) } */
-summaries({ since, until, ids }) /* → Promise<SessionSummariesResponse> */
+summaries({ ids }) /* → Promise<SessionSummariesResponse> */
 ```
 
 Scans `<projectsDir>/<project>/<id>.jsonl` (Claude layout). Results are cached per file
 by mtime, so repeated calls re-read only changed files.
 
-`SessionSummariesResponse` — body of `GET /api/session_summaries?since=<ms>&until=<ms>&ids=<a,b>`:
+`SessionSummariesResponse` — body of `GET /api/session_summaries?ids=<a,b>`:
 
 ```js
 {
-  activity: [{ id, title, cwd, lastAt, hours: [[hourStart, count], ...] }], // every session
-  sessions: SessionSummary[],  // active in [since, until), plus every id in ids
+  activity: [{ id, title, cwd, startedAt, lastAt, prompts }], // every session
+  sessions: SessionSummary[],  // summaries of the requested ids that exist
 }
 ```
 
-`activity` is small and covers the whole year row. Full summaries are sent only for the
-shown window and for chats the client asks for by id.
+`activity[].prompts` equals that session's `SessionSummary.prompts`. `activity` is small
+and covers the whole year row; the client asks for full summaries by id.
+
+Each returned summary gets `running` per request: its `tasks` with `endedAt === null`
+when `now() - lastAt <= 30 min`, else `[]`.
 
 ## Harness status — `GET /api/harness_status`
 
@@ -186,14 +185,15 @@ shown window and for chats the client asks for by id.
 {
   hostStartedAt,
   login: { ok, label },                     // from accountInfo(): label = email or provider
-  limits: [{ name, used, resetsAt }] | null, // used 0..1; from the SDK usage call; null when unavailable
-  mcps: [{ name, state, error }],           // state: connected | failed | needs auth | pending | disabled
+  limits: [{ name, used, resetsAt }] | null, // name = SDK window key; used 0..1; null when unavailable
+  mcps: [{ name, state, error }],           // state: connected | failed | needs-auth | pending | disabled
 }
 ```
 
+The wire carries SDK values. Display labels live only in the client.
+
 Source: Agent SDK `Query` methods `accountInfo()`, `mcpServerStatus()`,
 `usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true })`.
-Limit names: `five_hour` → `5h`, `seven_day` → `week`, other windows keep their key.
 Inputs have the SDK shapes: `account` = `AccountInfo`; `mcps` = `McpServerStatus[]`
 (`name`, `status`, `error`); `usage` = `{ rate_limits_available, rate_limits: { <window>:
 { utilization /* 0–100 */, resets_at /* ISO string */ } } }`. `rate_limits_available:
@@ -202,12 +202,15 @@ Entries without `utilization` or `resets_at` are skipped; no entries left → `l
 `limits` keep the SDK's key order; `resetsAt` is epoch ms. MCP `error` is null when absent.
 A failed SDK call gives null `account`, `[]` for `mcps`, null `usage`. Re-polling asks only
 `mcpServerStatus`.
-`used` = `utilization / 100`. MCP `needs-auth` → `needs auth`; while any server is
+`used` = `utilization / 100`. MCP `state` = the SDK `status` unchanged; while any server is
 `pending`, the status is asked again (every 0.5 s, up to 10 s).
 `login.ok` = account has `email` or `apiProvider`; `label` = `email`, else `apiProvider`, else
 `not logged in`.
 Code: `host/dashboard/status.js` exports `toHarnessStatus({ hostStartedAt, account, mcps,
-usage })` (pure) and `fetchHarnessStatus({ hostStartedAt, queryFn, waitMs, stepMs })`.
+usage })` (pure) and `createHarnessStatus({ hostStartedAt, ttlMs = 60000, queryFn, waitMs,
+stepMs })` → `{ get() }`. `get()` returns a promise of `HarnessStatus`; all calls within
+`ttlMs` of the first share one in-flight or cached answer. `get()` never rejects; a failed SDK call gives that part's empty value.
+`host/index.js` only calls `get()`.
 
 ## Invariants
 
@@ -246,8 +249,8 @@ Filters
   is null; appending more end events for an ended task never changes it.
 
 Summary and index
-- M1 `activity` hour counts sum to `prompts.length`; each prompt is in exactly one hour.
-  Prompts with a null timestamp are left out of both.
+- M1 Each `activity` entry's `prompts` equals the `prompts` of that session's summary:
+  ascending, no nulls.
 - M2 `running` ⊆ tasks with `endedAt === null`; `running` is empty when
   `now - lastAt > 30 min`.
 - M3 Appending a `custom-title` event makes `title` equal to its text.
@@ -261,7 +264,7 @@ API
   the claimed user has no connected host (the token cannot be verified without the host's
   key).
 - A2 With e2e on, decrypting the relayed response gives exactly the host handler's result.
-- A3 `sessions` ⊆ sessions active in `[since, until)` ∪ `ids`.
+- A3 `sessions` ids = requested `ids` that exist, each once.
 
 Client model
 - C1 Adding a chat that starts after all others changes no existing color.
@@ -288,10 +291,9 @@ Points the sections above leave open, fixed here.
 - A file finding from a file tool keeps `evidence: 'declared'` even when its path is null.
 - `title`: `slice(0, 80)` of the first prompt, no ellipsis.
 - `startedAt`/`lastAt` ignore null timestamps.
-- `dirs`: one entry per directory, with that directory's latest time.
 - `running`: `now - lastAt <= 30 min`.
-- `summarize` takes `now` as a number. `createIndex` takes it as a function.
-- `summaries`: `ids` is an array. Without `since`, `sessions` holds only the given ids.
+- `createIndex` takes `now` as a function.
+- `summaries`: `ids` is an array.
 - `filters/index.js` exports the list as `filters` and as default.
 
 ## Client model — `client/src/lib/dashboard/model.js`
@@ -311,16 +313,25 @@ with a fixed `TZ` and locale. Sorts are stable: equal keys keep input order.
 | `NIGHT_END_HOUR` | `8` |
 | `OP_MARK` | `{ create: 'A', update: 'M', write: 'W', delete: 'D' }` |
 | `TASK_KIND` | `{ subagent: 'agent', bash: 'cmd', watch: 'watch' }` |
-| `MCP_STATES` | `['failed', 'needs auth', 'pending', 'connected', 'disabled']` (display order) |
-| `MCP_DOT` | `{ connected: 'idle', 'needs auth': 'warn', pending: 'pending', failed: 'err', disabled: 'off' }` |
+| `MCP_STATE` | MCP state → `{ label, dot, rank }`, see below |
+| `LIMIT_LABEL` | `{ five_hour: '5h', seven_day: 'week' }` |
+
+`MCP_STATE`:
+
+| State | `label` | `dot` | `rank` |
+|---|---|---|---|
+| `failed` | `failed` | `err` | 0 |
+| `needs-auth` | `need auth` | `warn` | 1 |
+| `pending` | `pending` | `pending` | 2 |
+| `connected` | `connected` | `idle` | 3 |
+| `disabled` | `disabled` | `off` | 4 |
 
 ### Colors
 
 `slotColor(slot)` → `'var(--s<slot>)'` for a truthy slot, else `'var(--s-other)'`.
 
 `activitySpans(activity)` → `[{ id, start, end }]`, one per `activity` entry, same
-order. `end = lastAt`. `start = min(first, lastAt)` where `first` is `hours[0][0]`, or
-`lastAt` when `hours` is empty or missing.
+order. `end = lastAt`. `start = startedAt ?? lastAt`.
 
 `assignColors(chats, { slots = 8, gap = 7 * DAY } = {})` → `Map<id, slot>`, slot in
 `1..slots`.
@@ -344,11 +355,6 @@ order. `end = lastAt`. `start = min(first, lastAt)` where `first` is `hours[0][0
 - `s < 3600` → `` `${Math.round(s / 60)}m ago` ``
 - `s < 86400` → `` `${Math.round(s / 3600)}h ago` ``
 - else → `` `${Math.round(s / 86400)}d ago` ``
-
-`relUntil(ts, now)`: `s = max(0, (ts - now) / 1000)`.
-- `s < 3600` → `` `in ${max(1, Math.round(s / 60))}m` ``
-- `s < 86400` → `` `in ${Math.round(s / 3600)}h` ``
-- else → `` `in ${Math.round(s / 86400)}d` ``
 
 `exactTime(ts)` → `new Date(ts).toLocaleString()`.
 
@@ -387,9 +393,9 @@ In en-US: `'Fri, Dec 19, 4:00 PM – 8:00 PM'`.
   `{ t, col, row, week, total, level, chats }`.
   - `t` = local midnight; `col = floor(index / 7)`; `row` = weekday (0 = Sunday);
     `week = weekStartOf(t)`.
-  - `chats`: `[[id, count]]`, the summed `activity[].hours` counts whose local day is
-    `t`, count descending (ties: first seen first). Hours before `start` and zero counts
-    are skipped.
+  - `chats`: `[[id, count]]`, the number of `activity[].prompts` whose local day is `t`,
+    count descending (ties: first seen first). Prompts before `start` are skipped; chats
+    with no prompt that day are absent.
   - `total` = sum of `chats` counts; `level = yearLevel(total, max)`.
 - `max` = `max(1, largest total)`.
 - `weeks` = last day's `col + 1`.
@@ -413,8 +419,8 @@ undefined; else the `col` of the first day with `week === weekStart`; none → `
 `t < edges[0]` or `t >= edges[last]`.
 
 `weekBins(chats, edges, colors)` → `{ bins, max, chats }`.
-- Input `chats: [{ id, lastAt, times }]` (`times` = event timestamps, may be missing);
-  `colors`: the `assignColors` map.
+- Input `chats: [{ id, lastAt, times }]` (`times` = event timestamps, may be missing;
+  the UI passes `activity[].prompts`); `colors`: the `assignColors` map.
 - Stack order: chats with an entry in `colors` first, then the rest; inside each group
   `lastAt` descending.
 - `bins`: `edges.length - 1` arrays. Each holds `{ id, k }` (`k` = events of that chat
@@ -422,21 +428,13 @@ undefined; else the `col` of the first day with `week === weekStart`; none → `
 - Output `chats`: ids with at least one event in range, in stack order.
 - `max` = `max(1, largest per-bin sum of k)`.
 
-### Loaded ranges
+### Fetching summaries
 
-A range is `[since, until]` meaning the half-open interval `[since, until)`;
-`until = Infinity` means no upper bound. A range with `until <= since` is empty.
-
-`addRange(ranges, range)` → new array (inputs not mutated): all non-empty ranges of
-`ranges` plus `range`, sorted by `since`, with ranges that overlap or touch
-(`next.since <= previous.until`) merged into one. Example:
-`addRange([[0, 10]], [10, 20])` → `[[0, 20]]`; `addRange([[0, 10]], [11, 20])` →
-`[[0, 10], [11, 20]]`.
-
-`rangeCovered(ranges, [since, until])` → `true` when the range is empty, or one range of
-the merged `ranges` has `start <= since` and `until <= end`; else `false`. Example:
-`rangeCovered([[0, 10], [10, 20]], [5, 15])` → `true`;
-`rangeCovered([[0, 10]], [5, Infinity])` → `false`.
+`windowIds(activity, [t0, t1), focusId)` → ids of `activity` entries with
+`startedAt ?? lastAt < t1` and `lastAt >= t0`, in `activity` order, plus `focusId` when
+set and not already present. Shown ids = those, plus entries with `lastAt >= now - 30 min`
+(they feed Running). The client fetches shown ids not loaded yet. Periodic
+refresh refetches all shown ids.
 
 ### Chats
 
@@ -461,8 +459,8 @@ first chat's `lastAt`. Groups sorted by `lastAt` descending.
 
 ### Summary facts
 
-Input `s` is a `SessionSummary` (contract above). Missing `files`, `pushes`, `dirs`
-count as empty.
+Input `s` is a `SessionSummary` (contract above). Missing `files`, `pushes` count as
+empty.
 
 `modifiedFiles(s)` → `files` whose `operation` is a key of `OP_MARK` (excludes `read`,
 `unknown`).
@@ -476,8 +474,7 @@ e.g. `'1 file · 0 pushes'`.
 `dirGroups(s)` → `[{ dir, lastAt, count, ops, list }]` from `modifiedFiles(s)`.
 - Group key `dir`: the text of `path` before its last `/` (`'/'` when that is empty or
   there is no `/`); `null` when `path` is null.
-- `lastAt`: the `lastAt` of the `s.dirs` entry with the same `dir`; without one, the
-  largest file `timestamp` in the group, or `null` if none is set.
+- `lastAt`: the largest `timestamp` among the group's files, or `null` if none is set.
 - `count`: distinct `path ?? expression` in the group.
 - `ops`: distinct `OP_MARK` letters in first-seen order, joined (e.g. `'AM'`).
 - `list`: one line per file, in input order, `` `${OP_MARK[op]} ${path ?? expression}` ``,
@@ -497,22 +494,23 @@ e.g. `'origin → main'`, `'? → ?'`, `'origin → tag v1'`.
 
 ### Harness status
 
-`mcpCounts(mcps)` → object with every `MCP_STATES` key (0 when absent) plus a key for
+`mcpCounts(mcps)` → object with every `MCP_STATE` key (0 when absent) plus a key for
 any other state seen; value = number of servers in that state.
 
 `mcpVisible(mcps, state, filter)` → servers where `state === 'all'` or `m.state ===
-state`, and `m.name` contains `filter` case-insensitively; sorted by the state's index
-in `MCP_STATES` (unknown states last), then `name.localeCompare`.
+state`, and `m.name` contains `filter` case-insensitively; sorted by the state's `rank`
+in `MCP_STATE` (unknown states last), then `name.localeCompare`.
 
-`mcpStateLabel(state)` → `'need auth'` for `'needs auth'`, else `state` unchanged.
+`mcpLook(state)` → `MCP_STATE[state]`; unknown state → `{ label: state, dot: 'off',
+rank: Infinity }`.
+
+`limitLabel(name)` → `LIMIT_LABEL[name] ?? name`.
 
 Fixes after review:
-- A session is *active in `[since, until)`* when `lastAt >= since` and `startedAt < until`.
-  Missing `until` = no upper bound. The route treats an empty, blank or non-numeric
-  `since` / `until` as missing.
+- The route splits `ids` on `,` and drops empty parts; missing `ids` = `[]`.
 - The index reads files with async I/O, one file at a time, so other host work runs in
   between. Concurrent calls share in-flight reads. A deleted file leaves the cache.
-- `fetchHarnessStatus`: the SDK calls run in parallel; each gets at most `waitMs`; one that
+- A `createHarnessStatus` fetch: the SDK calls run in parallel; each gets at most `waitMs`; one that
   does not answer in time counts as failed. The query is always aborted.
 - The tool result sets push status only when the push is the call's only command, after
   any `cd` commands. Otherwise the output cannot be attributed, and the status stays

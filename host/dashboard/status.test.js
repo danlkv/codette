@@ -20,7 +20,7 @@ test('table: harness status mapping', () => {
     [{ account: { email: 'e', apiProvider: 'p' } }, { login: { ok: true, label: 'e' } }],
     [{ account: {} }, { login: { ok: false, label: 'not logged in' } }],
     [{ usage: rl({ z: w(0), five_hour: w(50), seven_day: w(100) }) },
-      { limits: [{ name: 'z', used: 0, resetsAt: 1000 }, { name: '5h', used: 0.5, resetsAt: 1000 }, { name: 'week', used: 1, resetsAt: 1000 }] }],
+      { limits: [{ name: 'z', used: 0, resetsAt: 1000 }, { name: 'five_hour', used: 0.5, resetsAt: 1000 }, { name: 'seven_day', used: 1, resetsAt: 1000 }] }],
     [{ usage: rl({ a: w(1), b: { resets_at: T }, c: { utilization: 1 }, d: w(null), e: w(1, null), f: null }) },
       { limits: [{ name: 'a', used: 0.01, resetsAt: 1000 }] }],
     [{ usage: rl({ a: { utilization: 1 } }) }, { limits: null }],
@@ -28,7 +28,7 @@ test('table: harness status mapping', () => {
     [{ usage: rl(null) }, { limits: null }],
     [{ usage: null }, { limits: null }],
     [{ mcps: ['connected', 'failed', 'needs-auth', 'pending', 'disabled'].map((status, i) => ({ name: `m${i}`, status })) },
-      { mcps: [['m0', 'connected'], ['m1', 'failed'], ['m2', 'needs auth'], ['m3', 'pending'], ['m4', 'disabled']].map(([name, state]) => ({ name, state, error: null })) }],
+      { mcps: [['m0', 'connected'], ['m1', 'failed'], ['m2', 'needs-auth'], ['m3', 'pending'], ['m4', 'disabled']].map(([name, state]) => ({ name, state, error: null })) }],
     [{ mcps: [{ name: 'm', status: 'failed', error: 'x' }] }, { mcps: [{ name: 'm', state: 'failed', error: 'x' }] }],
   ];
   for (const [input, want] of rows) {

@@ -132,32 +132,41 @@ export interface SessionSummary {
   title: string;
   startedAt: number | null;
   lastAt: number | null;
-  /** Prompt timestamps. */
+  /** Prompt timestamps, ascending, nulls left out. */
   prompts: number[];
   files: FileFinding[];
   pushes: PushFinding[];
   tasks: TaskFinding[];
-  /** Latest first; the null (unresolved) entry last. */
-  dirs: { dir: string | null; lastAt: number | null }[];
+  /** Set by the index per request, not by summarize. */
   running: TaskFinding[];
 }
 
-/** [hourStart (whole UTC hour), prompt count] */
-export type HourCount = [number, number];
+export interface ActivityEntry {
+  id: string;
+  title: string;
+  cwd: string | null;
+  startedAt: number | null;
+  lastAt: number | null;
+  /** Equals SessionSummary.prompts. */
+  prompts: number[];
+}
 
-/** GET /api/session_summaries */
+/** GET /api/session_summaries?ids=<a,b> */
 export interface SessionSummariesResponse {
-  activity: { id: string; title: string; cwd: string | null; lastAt: number | null; hours: HourCount[] }[];
+  /** Every session. */
+  activity: ActivityEntry[];
+  /** Summaries of the requested ids that exist. */
   sessions: SessionSummary[];
 }
 
-export type McpState = 'connected' | 'failed' | 'needs auth' | 'pending' | 'disabled';
+/** SDK values, unchanged. */
+export type McpState = 'connected' | 'failed' | 'needs-auth' | 'pending' | 'disabled';
 
 /** GET /api/harness_status */
 export interface HarnessStatus {
   hostStartedAt: number;
   login: { ok: boolean; label: string };
-  /** used: 0..1 */
+  /** name: SDK window key (five_hour, seven_day, ...); used: 0..1 */
   limits: { name: string; used: number; resetsAt: number | null }[] | null;
   mcps: { name: string; state: McpState; error: string | null }[];
 }

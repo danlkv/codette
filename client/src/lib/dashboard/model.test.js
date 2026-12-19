@@ -17,10 +17,21 @@ test('table: constants', () => {
     ['HOUR', HOUR], ['DAY', DAY], ['BIN_HOURS', 4], ['NBINS', 42], ['SLOTS', 8], ['NIGHT_END_HOUR', 8],
     ['OP_MARK', { create: 'A', update: 'M', write: 'W', delete: 'D' }],
     ['TASK_KIND', { subagent: 'agent', bash: 'cmd', watch: 'watch' }],
-    ['MCP_STATES', ['failed', 'needs auth', 'pending', 'connected', 'disabled']],
-    ['MCP_DOT', { connected: 'idle', 'needs auth': 'warn', pending: 'pending', failed: 'err', disabled: 'off' }],
+    ['LIMIT_LABEL', { five_hour: '5h', seven_day: 'week' }],
   ];
   for (const [name, value] of rows) assert.deepEqual(M[name], value, name);
+});
+
+test('table: MCP_STATE', () => {
+  const rows = [
+    // [state, label, dot, rank]
+    ['failed', 'failed', 'err', 0],
+    ['needs-auth', 'need auth', 'warn', 1],
+    ['pending', 'pending', 'pending', 2],
+    ['connected', 'connected', 'idle', 3],
+    ['disabled', 'disabled', 'off', 4],
+  ];
+  assert.deepEqual(M.MCP_STATE, Object.fromEntries(rows.map(([s, label, dot, rank]) => [s, { label, dot, rank }])));
 });
 
 test('table: relTime', () => {
@@ -33,14 +44,6 @@ test('table: relTime', () => {
   for (const [ts, want] of rows) assert.equal(M.relTime(ts, N), want, String(N - ts));
 });
 
-test('table: relUntil', () => {
-  const rows = [
-    [N - 5 * SEC, 'in 1m'], [N + 30 * SEC, 'in 1m'], [N + 90 * SEC, 'in 2m'], [N + 3599 * SEC, 'in 60m'],
-    [N + HOUR, 'in 1h'], [N + 86399 * SEC, 'in 24h'], [N + DAY, 'in 1d'], [N + 2.5 * DAY, 'in 3d'],
-  ];
-  for (const [ts, want] of rows) assert.equal(M.relUntil(ts, N), want, String(ts - N));
-});
-
 test('table: uptime', () => {
   const rows = [
     [-5, '0m'], [MIN - 1, '0m'], [59 * MIN, '59m'], [HOUR, '1h 0m'], [3 * HOUR + 5 * MIN, '3h 5m'],
@@ -49,7 +52,7 @@ test('table: uptime', () => {
   for (const [ms, want] of rows) assert.equal(M.uptime(ms), want, String(ms));
 });
 
-test('table: labels (colors, counts, push and MCP labels, dates)', () => {
+test('table: labels (colors, counts, push, MCP and limit labels, dates)', () => {
   const md = (t) => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   const rows = [
     // [function, args, expected]
@@ -60,12 +63,14 @@ test('table: labels (colors, counts, push and MCP labels, dates)', () => {
     [M.pushTarget, [{ remote: 'o', branch: 'b' }], 'o → b'], [M.pushTarget, [{}], '? → ?'],
     [M.pushTarget, [{ remote: 'o', branch: null, tag: 't' }], 'o → tag t'],
     [M.pushStatus, [{ status: 'up_to_date' }], 'up to date'], [M.pushStatus, [{ status: 'dry_run' }], 'dry run'],
-    [M.mcpStateLabel, ['needs auth'], 'need auth'], [M.mcpStateLabel, ['failed'], 'failed'],
+    [M.mcpLook, ['needs-auth'], { label: 'need auth', dot: 'warn', rank: 1 }],
+    [M.mcpLook, ['zz'], { label: 'zz', dot: 'off', rank: Infinity }],
+    [M.limitLabel, ['five_hour'], '5h'], [M.limitLabel, ['seven_day'], 'week'], [M.limitLabel, ['zz'], 'zz'],
     [M.exactTime, [T], new Date(T).toLocaleString()],
     [M.fullDate, [T], new Date(T).toLocaleDateString(undefined, { dateStyle: 'full' })],
     [M.weekday, [T], new Date(T).toLocaleDateString(undefined, { weekday: 'short' })],
     [M.rangeLabel, [new Date(2026, 0, 4).getTime(), new Date(2026, 0, 11).getTime()], `${md(new Date(2026, 0, 4))} – ${md(new Date(2026, 0, 10))}`],
     [M.binLabel, [[T, T + 4 * HOUR], 0], `${new Date(T).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} – ${new Date(T + 4 * HOUR).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`],
   ];
-  for (const [fn, args, want] of rows) assert.equal(fn(...args), want, `${fn.name}(${JSON.stringify(args)})`);
+  for (const [fn, args, want] of rows) assert.deepEqual(fn(...args), want, `${fn.name}(${JSON.stringify(args)})`);
 });

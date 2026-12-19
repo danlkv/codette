@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Danylo Lykov
 //
-// Index invariants I1-I3 and A3 (doc/dashboard.contract.md "Invariants"), plus the
+// Index invariants I1-I3, M1, M2 and A3 (doc/dashboard.contract.md "Invariants"), plus the
 // "Fixes after review" index behavior: async reads one file at a time, shared
 // in-flight reads, deleted files leave the cache.
 //
@@ -16,12 +16,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { createIndex } from './index.js';
-import { summarize, activity } from './summary.js';
+import { summarize } from './summary.js';
 import claude from './readers/claude.js';
 import { forAll } from './prop.test.js';
 import { jsonl, user, assistant, toolUse, toolResult, aiTitle, customTitle } from './helpers.test.js';
 
 const HOUR = 3_600_000;
+const MIN = 60_000;
 const NOW = 100 * HOUR;
 
 // ---- read counting ----
@@ -75,9 +76,9 @@ const PROJECT = { s0: 'p', s1: 'p', s2: 'p', s3: 'q', s4: 'q' };
 
 /** Session JSONL: one timestamped prompt first, then a few generated events. */
 function sessionText(R) {
-  const t = () => R.int(96) * HOUR + (R.bool(0.3) ? 0 : R.int(HOUR));  // whole hours hit query boundaries
-  const first = R.bool(0.3) ? R.pick([24, 48, 72]) * HOUR : t();
-  const lines = [user(R.pick(['a', 'b', 'c']), { t: first, cwd: R.pick(['/r', '/x']) })];
+  // Some times sit at the 30-min running boundary before NOW.
+  const t = () => (R.bool(0.3) ? NOW - R.pick([0, 30 * MIN, 30 * MIN + 1]) : R.int(96) * HOUR + R.int(HOUR));
+  const lines = [user(R.pick(['a', 'b', 'c']), { t: t(), cwd: R.pick(['/r', '/x']) })];
   for (let i = R.int(5); i > 0; i--) {
     lines.push(R.pick([
       () => user(R.pick(['a', 'b', '<x>']), { t: t() }),
@@ -94,15 +95,15 @@ function sessionText(R) {
 
 const sessionTextFixed = jsonl(user('a', { t: HOUR }));
 
+const running = (s, now) => (s.lastAt !== null && now - s.lastAt <= 30 * MIN ? s.tasks.filter((t) => t.endedAt === null) : []);
+
 /** Fresh summaries of the model state, selected as the contract says. */
-function expected(state, { since, until, ids = [] } = {}) {
+function expected(state, { ids }, now = NOW) {
   const act = [], sessions = [];
   for (const [id, { text }] of state) {
-    const xs = claude.read(text);
-    const s = summarize(xs, { id, harness: 'claude', home: '/h', now: NOW });
-    act.push({ id, title: s.title, cwd: s.cwd, lastAt: s.lastAt, hours: activity(xs) });
-    const active = since != null && s.lastAt >= since && (until == null || s.startedAt < until);
-    if (active || ids.includes(id)) sessions.push(s);
+    const s = summarize(claude.read(text), { id, harness: 'claude', home: '/h' });
+    act.push({ id, title: s.title, cwd: s.cwd, startedAt: s.startedAt, lastAt: s.lastAt, prompts: s.prompts });
+    if (ids.includes(id)) sessions.push({ ...s, running: running(s, now) });
   }
   return sortRes({ activity: act, sessions });
 }
@@ -117,13 +118,9 @@ async function write(root, id, text, mtimeSec) {
   await fsp.writeFile(p, text);
   await fsp.utimes(p, mtimeSec, mtimeSec);
 }
-const newIndex = (root) => createIndex({ projectsDir: root, home: '/h', now: () => NOW });
+const newIndex = (root, now = () => NOW) => createIndex({ projectsDir: root, home: '/h', now });
 
-const query = (R) => ({
-  ...(R.bool(0.9) ? { since: R.pick([0, 24 * HOUR, 48 * HOUR, 200 * HOUR]) } : {}),
-  ...(R.bool(0.4) ? { until: R.pick([24 * HOUR, 48 * HOUR, 72 * HOUR]) } : {}),
-  ids: R.list((r) => r.pick([...IDS, 'zz']), 0, 2),
-});
+const query = (R) => ({ ids: R.list((r) => r.pick([...IDS, 'zz']), 0, 3) });
 
 /** Operation sequence over the session files and index calls. */
 function ops(R) {
@@ -145,7 +142,7 @@ test('I1: summaries equal fresh summaries for any file/call sequence (cold, warm
       const state = new Map();
       let clock = 1000;
       const warm = newIndex(root);
-      for (const s of [...seq, { op: 'call', mode: 'warm', q: { since: 0 } }]) {
+      for (const s of [...seq, { op: 'call', mode: 'warm', q: { ids: IDS } }]) {
         if (s.op === 'other') {
           const q = path.join(root, s.name);
           await fsp.mkdir(path.dirname(q), { recursive: true });
@@ -193,7 +190,7 @@ test('I2: an unreadable or vanished file never changes other sessions results', 
         const state = new Map();
         for (const [i, id] of IDS.entries()) { await write(root, id, texts[i], 1000 + i); state.set(id, { text: texts[i] }); }
         const idx = newIndex(root);
-        if (warmFirst) await idx.summaries({ since: 0 });
+        if (warmFirst) await idx.summaries({ ids: IDS });
         const p = fileOf(root, bad);
         let pending;
         if (kind === 'chmod' || kind === 'unreadable-after-cache') {
@@ -204,11 +201,11 @@ test('I2: an unreadable or vanished file never changes other sessions results', 
         } else if (kind === 'dangling') {
           await fsp.rm(p); await fsp.symlink(path.join(root, 'nowhere'), p);
         } else {
-          pending = idx.summaries({ since: 0 });
+          pending = idx.summaries({ ids: IDS });
           fs.rmSync(p);
         }
-        const res = pending ? await pending : await idx.summaries({ since: 0 });
-        assert.deepEqual(others(sortRes(res), bad), others(expected(state, { since: 0 }), bad));
+        const res = pending ? await pending : await idx.summaries({ ids: IDS });
+        assert.deepEqual(others(sortRes(res), bad), others(expected(state, { ids: IDS }), bad));
       } finally {
         await fsp.chmod(fileOf(root, bad), 0o644).catch(() => {});
         await fsp.rm(root, { recursive: true, force: true });
@@ -229,11 +226,11 @@ test('I3: concurrent calls read each changed file once (and unchanged files not 
         for (const [i, id] of IDS.entries()) await write(root, id, texts[i], 1000 + i);
         const idx = newIndex(root);
         resetReads();
-        await Promise.all(Array.from({ length: m }, () => idx.summaries({ since: 0 })));
+        await Promise.all(Array.from({ length: m }, () => idx.summaries({ ids: IDS })));
         for (const id of IDS) assert.equal(reads.count.get(fileOf(root, id)) ?? 0, 1, `cold ${id}`);
         for (const id of changed) await write(root, id, texts[0], 3000);
         resetReads();
-        await Promise.all(Array.from({ length: m }, () => idx.summaries({ since: 0 })));
+        await Promise.all(Array.from({ length: m }, () => idx.summaries({ ids: IDS })));
         for (const id of IDS) {
           assert.equal(reads.count.get(fileOf(root, id)) ?? 0, changed.includes(id) ? 1 : 0, `warm ${id}`);
         }
@@ -262,7 +259,7 @@ test('fix: the index reads session files with async I/O, one at a time, yielding
         let ticks = 0, done = false;
         const tick = () => { if (!done) { ticks++; setImmediate(tick); } };
         setImmediate(tick);
-        await newIndex(root).summaries({ since: 0 });
+        await newIndex(root).summaries({ ids: [] });
         done = true;
         assert.equal(reads.sync, 0, 'synchronous reads');
         assert.equal(reads.maxInFlight, 1, 'reads in flight at once');
@@ -275,27 +272,67 @@ test('fix: the index reads session files with async I/O, one at a time, yielding
   );
 });
 
-// ---- A3 ----
+// ---- M1, M2 ----
 
-test('A3: sessions are a subset of sessions active in [since, until) plus ids', async () => {
+test('M1: each activity entry has the prompts of its session summary: ascending, no nulls', async () => {
   await forAll(
-    (R) => ({
-      texts: IDS.map(() => sessionText(R)),
-      q: {
-        ...(R.bool(0.8) ? { since: R.pick([0, 24 * HOUR, 48 * HOUR, 72 * HOUR]) } : {}),
-        ...(R.bool(0.6) ? { until: R.pick([0, 24 * HOUR, 48 * HOUR, 96 * HOUR]) } : {}),
-        ids: R.list((r) => r.pick(IDS), 0, 2),
-      },
-    }),
-    async ({ texts, q }) => {
+    (R) => IDS.map(() => sessionText(R)),
+    async (texts) => {
       const root = await tempRoot();
       try {
         for (const [i, id] of IDS.entries()) await write(root, id, texts[i], 1000 + i);
-        const { sessions } = await newIndex(root).summaries(q);
-        for (const s of sessions) {
-          const active = q.since != null && s.lastAt >= q.since && (q.until == null || s.startedAt < q.until);
-          assert.ok(active || q.ids.includes(s.id), `${s.id} [${s.startedAt}, ${s.lastAt}] not active and not requested`);
+        const res = await newIndex(root).summaries({ ids: IDS });
+        for (const s of res.sessions) {
+          const a = res.activity.find((x) => x.id === s.id);
+          assert.deepEqual(a.prompts, s.prompts, s.id);
+          assert.ok(!s.prompts.includes(null), s.id);
+          assert.deepEqual(s.prompts, [...s.prompts].sort((x, y) => x - y), s.id);
         }
+      } finally {
+        await fsp.rm(root, { recursive: true, force: true });
+      }
+    },
+    { runs: 40 },
+  );
+});
+
+test('M2: running is a subset of open tasks, empty when now - lastAt > 30 min, set per request', async () => {
+  await forAll(
+    (R) => ({ texts: IDS.map(() => sessionText(R)), nows: R.list((r) => NOW + r.pick([-MIN, 0, 29 * MIN, 30 * MIN, 30 * MIN + 1, 5 * HOUR]), 1, 4) }),
+    async ({ texts, nows }) => {
+      const root = await tempRoot();
+      try {
+        for (const [i, id] of IDS.entries()) await write(root, id, texts[i], 1000 + i);
+        let cur;
+        const idx = newIndex(root, () => cur);
+        for (cur of nows) {
+          for (const s of (await idx.summaries({ ids: IDS })).sessions) {
+            const open = s.tasks.filter((t) => t.endedAt === null).map((t) => JSON.stringify(t));
+            for (const t of s.running) assert.ok(open.includes(JSON.stringify(t)), JSON.stringify(t));
+            if (s.lastAt === null || cur - s.lastAt > 30 * MIN) assert.deepEqual(s.running, [], s.id);
+            else assert.deepEqual(s.running, s.tasks.filter((t) => t.endedAt === null), s.id);
+          }
+        }
+      } finally {
+        await fsp.rm(root, { recursive: true, force: true });
+      }
+    },
+    { runs: 40 },
+  );
+});
+
+// ---- A3 ----
+
+test('A3: sessions ids are the requested ids that exist, each once', async () => {
+  await forAll(
+    (R) => ({ texts: IDS.map(() => sessionText(R)), present: IDS.filter(() => R.bool(0.7)), ids: R.list((r) => r.pick([...IDS, 'zz']), 0, 4) }),
+    async ({ texts, present, ids }) => {
+      const root = await tempRoot();
+      try {
+        for (const [i, id] of IDS.entries()) if (present.includes(id)) await write(root, id, texts[i], 1000 + i);
+        const { sessions } = await newIndex(root).summaries({ ids });
+        const want = [...new Set(ids.filter((id) => present.includes(id)))].sort();
+        assert.deepEqual(sessions.map((s) => s.id).sort(), want);
       } finally {
         await fsp.rm(root, { recursive: true, force: true });
       }

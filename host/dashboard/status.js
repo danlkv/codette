@@ -5,26 +5,24 @@
 
 import { query } from '@anthropic-ai/claude-agent-sdk';
 
-const LIMIT_NAMES = { five_hour: '5h', seven_day: 'week' };
-
-// Pure: SDK answers → GET /api/harness_status body.
+// Pure: SDK answers → GET /api/harness_status body. Values stay as the SDK gives them.
 export function toHarnessStatus({ hostStartedAt, account, mcps, usage }) {
-  const label = account?.email || account?.apiProvider || 'not logged in';
+  const login = account?.email || account?.apiProvider;
   const windows = usage?.rate_limits_available ? usage.rate_limits : null;
   const limits = windows && Object.entries(windows)
     .filter(([, w]) => w && w.utilization != null && w.resets_at)
     .map(([key, w]) => ({
-      name: Object.hasOwn(LIMIT_NAMES, key) ? LIMIT_NAMES[key] : key,
+      name: key,
       used: w.utilization / 100,
-      resetsAt: w.resets_at ? Date.parse(w.resets_at) : null,
+      resetsAt: Date.parse(w.resets_at),
     }));
   return {
     hostStartedAt,
-    login: { ok: !!(account?.email || account?.apiProvider), label },
+    login: { ok: !!login, label: login || 'not logged in' },
     limits: limits && limits.length ? limits : null,
     mcps: (mcps || []).map(m => ({
       name: m.name,
-      state: m.status === 'needs-auth' ? 'needs auth' : m.status,
+      state: m.status,
       error: m.error || null,
     })),
   };
@@ -53,7 +51,7 @@ async function settledMcps(q, waitMs, stepMs) {
 
 // Asks a short-lived idle SDK query. Each part fails independently; a part that
 // does not answer within `waitMs` counts as failed. The query is always aborted.
-export async function fetchHarnessStatus({ hostStartedAt, queryFn = query, waitMs = 10000, stepMs = 500 }) {
+async function fetchHarnessStatus({ hostStartedAt, queryFn = query, waitMs = 10000, stepMs = 500 }) {
   const abortController = new AbortController();
   try {
     let q = null;  // stays null if the query cannot start: every part then fails
@@ -73,4 +71,19 @@ export async function fetchHarnessStatus({ hostStartedAt, queryFn = query, waitM
   } finally {
     abortController.abort('stop');
   }
+}
+
+// Each fetch starts a short-lived SDK process, so calls within `ttlMs` of a fetch
+// share its answer. The fetch never rejects: failed parts become empty values.
+export function createHarnessStatus({ hostStartedAt, ttlMs = 60000, queryFn, waitMs, stepMs }) {
+  let last = null;  // { at, promise }
+  return {
+    get() {
+      if (!last || Date.now() - last.at > ttlMs) {
+        const promise = fetchHarnessStatus({ hostStartedAt, queryFn, waitMs, stepMs });
+        last = { at: Date.now(), promise };
+      }
+      return last.promise;
+    },
+  };
 }

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 Danylo Lykov -->
 
-<!-- Activity: year heatmap (from `activity`) above a 7-day chart (from summaries' prompts). -->
+<!-- Activity: year heatmap above a 7-day chart, both from `activity[].prompts`. -->
 <script>
   import { tick } from 'svelte';
   import {
@@ -10,8 +10,8 @@
   } from './model.js';
 
   let {
-    activity = [], summaries = new Map(), colors = new Map(), titles = new Map(),
-    edges, weekStart = null, weekLoading = false, yearLoading = false, focusId = null, now,
+    activity = [], colors = new Map(), titles = new Map(),
+    edges, weekStart = null, loading = false, focusId = null, now,
     onFocus, onWeek,
   } = $props();
 
@@ -28,7 +28,7 @@
   const year = $derived(yearGrid(activity, now));
   const selCol = $derived(yearSelectedCol(year, weekStart));
   const week = $derived(weekBins(
-    [...summaries.values()].map(s => ({ id: s.id, lastAt: s.lastAt ?? 0, times: s.prompts ?? [] })),
+    activity.map(a => ({ id: a.id, lastAt: a.lastAt ?? 0, times: a.prompts })),
     edges, colors));
   // Day labels start at local midnight; near the right edge they align to the end instead.
   const dayLabels = $derived(edges.slice(0, -1).flatMap((t, i) => {
@@ -92,7 +92,7 @@
   </div>
 
   <div class="year-wrap">
-    <div class="ymax" title="max per day">{yearLoading ? '…' : year.max}</div>
+    <div class="ymax" title="max per day">{loading ? '…' : year.max}</div>
     <div class="scroll">
       <div class="year" style:grid-template-columns="repeat({year.weeks}, 11px)">
         {#each year.months as m}
@@ -117,7 +117,7 @@
     {#if weekStart != null}
       <button class="linkish" onclick={() => pick(() => onWeek(null))} title="Back to the last 7 days">{rangeLabel(edges[0], edges[edges.length - 1])} ×</button>
     {:else}<span></span>{/if}
-    <span title="max per 4 hours">{weekLoading ? '…' : week.max}</span>
+    <span title="max per 4 hours">{loading ? '…' : week.max}</span>
   </div>
   <div class="scroll">
     <div class="plot">

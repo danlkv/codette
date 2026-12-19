@@ -10,7 +10,7 @@
   import ChatList from './dashboard/ChatList.svelte';
   import RelTime from './dashboard/RelTime.svelte';
   import {
-    assignColors, activitySpans, weekEdges, addRange, rangeCovered, chatIndex, groupByCwd, runningTasks, slotColor, TASK_KIND,
+    assignColors, activitySpans, weekEdges, windowIds, chatIndex, groupByCwd, runningTasks, slotColor, TASK_KIND,
   } from './dashboard/model.js';
 
   let {
@@ -29,39 +29,26 @@
       .catch(e => { console.error('harness_status:', e); if (!status) statusFailed = true; });
   }
 
+  const REFRESH_MS = 60e3, RUNNING_MS = 30 * 60e3;
+
   // ── Summaries ──
-  // Fetched per [since, until) range (until = Infinity: no upper bound) and by id.
+  // Every response carries `activity` (all sessions); summaries are fetched by id.
   let activity = $state([]);
   let summaries = $state(new Map());
-  let loaded = $state([]);          // merged ranges already fetched
-  let pending = $state([]);         // ranges in flight
   let pendingIds = $state(new Set());
   let summariesFailed = $state(false);
   let activityLoaded = $state(false);
 
-  function merge(r) {
-    if (r.activity) { activity = r.activity; activityLoaded = true; }
-    const m = new Map(summaries);
-    for (const s of r.sessions ?? []) m.set(s.id, s);
-    summaries = m;
-  }
-
-  /** Fetch a range unless it is loaded or in flight; `force` refetches it anyway. */
-  async function loadRange(range, force = false) {
-    if (!force && (rangeCovered(loaded, range) || rangeCovered(pending, range))) return;
-    pending = [...pending, range];
+  async function load(ids) {
+    pendingIds = new Set([...pendingIds, ...ids]);
     try {
-      merge(await api.summaries({ since: range[0], until: range[1] }, token));
-      loaded = addRange(loaded, range);
+      const r = await api.summaries({ ids }, token);
+      activity = r.activity; activityLoaded = true;
+      const m = new Map(summaries);
+      for (const s of r.sessions) m.set(s.id, s);
+      summaries = m;
       summariesFailed = false;
     } catch (e) { console.error('session_summaries:', e); summariesFailed = true; }
-    finally { pending = pending.filter(r => r !== range); }
-  }
-
-  async function loadIds(ids) {
-    pendingIds = new Set([...pendingIds, ...ids]);
-    try { merge(await api.summaries({ ids }, token)); }
-    catch (e) { console.error('session_summaries:', e); }
     finally { const p = new Set(pendingIds); ids.forEach(i => p.delete(i)); pendingIds = p; }
   }
 
@@ -69,25 +56,29 @@
   let weekStart = $state(null);   // null = last 7 days; else Sunday 00:00 of a picked week
   let focusId = $state(null);
   const edges = $derived(weekEdges(weekStart, now));
-  // The live window has no upper bound, so sessions active now are included.
-  const shown = $derived([edges[0], weekStart == null ? Infinity : edges[edges.length - 1]]);
-  const liveSince = $derived(weekEdges(null, now)[0]);
-
-  $effect(() => { const r = shown; untrack(() => loadRange(r)); });
-  $effect(() => {
-    const id = focusId;
-    untrack(() => { if (id && !summaries.has(id) && !pendingIds.has(id)) loadIds([id]); });
+  // Shown ids: chats in the shown week, the focused chat, and chats active in
+  // the last 30 min (Running is shown for any week).
+  const shownIds = $derived.by(() => {
+    const ids = windowIds(activity, [edges[0], edges[edges.length - 1]], focusId);
+    for (const a of activity) if (now - a.lastAt <= RUNNING_MS && !ids.includes(a.id)) ids.push(a.id);
+    return ids;
   });
 
-  // Refresh while open and visible: harness status, the live window (Running,
-  // current chart), and the shown week when it reaches into the live window.
-  const REFRESH_MS = 60e3;
+  onMount(() => { load([]); });
+  $effect(() => {
+    const ids = shownIds;
+    untrack(() => {
+      const missing = ids.filter(id => !summaries.has(id) && !pendingIds.has(id));
+      if (missing.length) load(missing);
+    });
+  });
+
+  // Refresh while open and visible: harness status and every shown summary.
   let lastRefresh = Date.now();
   function refresh() {
     lastRefresh = now = Date.now();
     loadStatus();
-    loadRange([liveSince, Infinity], true);
-    if (weekStart != null && shown[1] > liveSince) loadRange(shown, true);
+    load(shownIds);
   }
   onMount(() => {
     loadStatus();
@@ -105,8 +96,7 @@
   const titles = $derived(new Map(chats.map(c => [c.id, c.title])));
   const groups = $derived(groupByCwd(chats));
   const running = $derived(runningTasks(summaries.values()));
-  const weekLoading = $derived(!summariesFailed && !rangeCovered(loaded, shown));
-  const rowPending = c => !summaries.has(c.id) && (pendingIds.has(c.id) || pending.some(([a]) => c.lastAt >= a));
+  const rowPending = c => !summaries.has(c.id) && (pendingIds.has(c.id) || !activityLoaded);
 
   let listEl;
   async function focus(id, scroll = true) {
@@ -139,7 +129,7 @@
 
     <section class="sec">
       <div class="sec-head">Activity</div>
-      <Timeline {activity} {summaries} {colors} {titles} {edges} {weekStart} {weekLoading} yearLoading={!activityLoaded && !summariesFailed} {focusId} {now}
+      <Timeline {activity} {colors} {titles} {edges} {weekStart} loading={!activityLoaded && !summariesFailed} {focusId} {now}
         onFocus={id => focus(id)} onWeek={w => weekStart = w} />
     </section>
 

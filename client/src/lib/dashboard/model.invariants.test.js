@@ -115,15 +115,14 @@ test('assignColors: each chat, oldest first, takes the free slot whose holder en
   }, { runs: 400 });
 });
 
-test('activitySpans: one span per entry, end = lastAt, start = min(first hour, lastAt)', async () => {
+test('activitySpans: one span per entry, end = lastAt, start = startedAt ?? lastAt', async () => {
   await forAll(
-    (R) => R.list((r) => ({ id: `c${r.int(9)}`, lastAt: r.int(100), ...(r.bool(0.8) ? { hours: r.list((q) => [q.int(120), 1], 0, 3) } : {}) }), 0, 5),
+    (R) => R.list((r) => ({ id: `c${r.int(9)}`, lastAt: r.int(100), startedAt: r.pick([null, undefined, r.int(100)]) }), 0, 5),
     (activity) => {
       const spans = M.activitySpans(activity);
       assert.equal(spans.length, activity.length);
       activity.forEach((a, i) => {
-        const first = a.hours?.length ? a.hours[0][0] : a.lastAt;
-        assert.deepEqual(spans[i], { id: a.id, start: Math.min(first, a.lastAt), end: a.lastAt });
+        assert.deepEqual(spans[i], { id: a.id, start: a.startedAt ?? a.lastAt, end: a.lastAt });
       });
     },
   );
@@ -148,11 +147,11 @@ test('yearLevel: 0 for k <= 0, else min(4, 1 + floor((k - 1) / max(1, max) * 4))
   }, { runs: 500 });
 });
 
-test('yearGrid: consecutive days from the Sunday 52+ weeks back to today, summed per local day', async () => {
+test('yearGrid: consecutive days from the Sunday 52+ weeks back to today, prompts counted per local day', async () => {
   await forAll(
     (R) => {
       const now = anyTime(R);
-      const activity = R.list((r) => ({ id: `c${r.int(4)}`, hours: r.list((q) => [now - q.int(q.bool() ? 3 : 400) * DAY - q.int(DAY), q.int(4)], 0, 6) }), 0, 4);
+      const activity = R.list((r) => ({ id: `c${r.int(4)}`, prompts: r.list((q) => now - q.int(q.bool() ? 3 : 400) * DAY - q.int(DAY), 0, 8).sort((x, y) => x - y) }), 0, 4);
       return { now, activity };
     },
     ({ now, activity }) => {
@@ -171,9 +170,13 @@ test('yearGrid: consecutive days from the Sunday 52+ weeks back to today, summed
         assert.equal(d.total, d.chats.reduce((n, [, c]) => n + c, 0));
         assert.ok(sameOrder(d.chats, (a, b) => b[1] - a[1]), 'chats count descending');
       });
-      for (const a of activity) for (const [h, c] of a.hours) {
-        if (h < g.start || !c) continue;
-        totals.set(M.dayStart(h), (totals.get(M.dayStart(h)) ?? 0) + c);
+      for (const a of activity) for (const h of a.prompts) {
+        if (h < g.start) continue;
+        totals.set(M.dayStart(h), (totals.get(M.dayStart(h)) ?? 0) + 1);
+      }
+      for (const d of g.days) for (const [id, c] of d.chats) {
+        assert.ok(c > 0, `${id} listed with no prompt`);
+        assert.equal(c, activity.filter((a) => a.id === id).flatMap((a) => a.prompts).filter((h) => h >= g.start && M.dayStart(h) === d.t).length, id);
       }
       for (const d of g.days) assert.equal(d.total, totals.get(d.t) ?? 0, new Date(d.t).toString());
       assert.equal(g.max, Math.max(1, ...g.days.map((d) => d.total)));
@@ -287,7 +290,6 @@ test('summary facts: modified files, facts, dirGroups follow the rules for any f
     (R) => ({
       files: R.bool(0.9) ? R.list(fileF, 0, 8) : undefined,
       pushes: R.bool(0.9) ? R.list((r) => ({ status: r.pick(['succeeded', 'attempted', 'rejected']) }), 0, 3) : undefined,
-      dirs: R.bool(0.8) ? ['/a', '/b', '/', null].filter(() => R.bool(0.4)).map((dir) => ({ dir, lastAt: R.int(99) })) : undefined,  // one entry per dir
     }),
     (s) => {
       const mod = (s.files ?? []).filter((f) => f.operation in M.OP_MARK);
@@ -298,9 +300,8 @@ test('summary facts: modified files, facts, dirGroups follow the rules for any f
       assert.deepEqual(groups.map((g) => g.dir).sort(), [...new Set(mod.map((f) => dirKey(f.path)))].sort());
       for (const g of groups) {
         const fs = mod.filter((f) => dirKey(f.path) === g.dir);
-        const fromDirs = (s.dirs ?? []).find((d) => d.dir === g.dir);
         const ts = fs.map((f) => f.timestamp).filter((t) => t != null);
-        assert.equal(g.lastAt, fromDirs ? fromDirs.lastAt : ts.length ? Math.max(...ts) : null, `lastAt of ${g.dir}`);
+        assert.equal(g.lastAt, ts.length ? Math.max(...ts) : null, `lastAt of ${g.dir}`);
         assert.equal(g.count, new Set(fs.map(target)).size);
         assert.equal(g.ops, [...new Set(fs.map((f) => M.OP_MARK[f.operation]))].join(''));
         assert.equal(g.list, fs.map((f) => `${M.OP_MARK[f.operation]} ${target(f)}`).join('\n'));
@@ -325,22 +326,44 @@ test('runningTasks: every running task with its chatId, startedAt descending (mi
   );
 });
 
-test('mcpCounts and mcpVisible: counts per state; filtered, ordered by state then name', async () => {
+const STATES = ['failed', 'needs-auth', 'pending', 'connected', 'disabled'];
+
+test('mcpCounts, mcpVisible, mcpLook: counts per state; filtered, ordered by rank then name; unknown state looks off', async () => {
   await forAll(
     (R) => ({
-      mcps: R.list((r) => ({ name: r.pick(['a', 'B', 'ab', 'Ca', 'b']), state: r.pick([...M.MCP_STATES, 'zz']) }), 0, 8),
-      state: R.pick(['all', ...M.MCP_STATES, 'zz']),
+      mcps: R.list((r) => ({ name: r.pick(['a', 'B', 'ab', 'Ca', 'b']), state: r.pick([...STATES, 'zz']) }), 0, 8),
+      state: R.pick(['all', ...STATES, 'zz']),
       filter: R.pick(['', 'a', 'A', 'b', 'q']),
     }),
     ({ mcps, state, filter }) => {
       const counts = M.mcpCounts(mcps);
-      for (const s of [...M.MCP_STATES, ...mcps.map((m) => m.state)]) assert.ok(s in counts, s);
+      for (const s of [...STATES, ...mcps.map((m) => m.state)]) assert.ok(s in counts, s);
       for (const [s, n] of Object.entries(counts)) assert.equal(n, mcps.filter((m) => m.state === s).length, s);
-      const rank = (s) => (M.MCP_STATES.includes(s) ? M.MCP_STATES.indexOf(s) : M.MCP_STATES.length);
+      const rank = (s) => M.MCP_STATE[s]?.rank ?? Infinity;
       const want = mcps.filter((m) => (state === 'all' || m.state === state) && m.name.toLowerCase().includes(filter.toLowerCase()))
         .sort((a, b) => rank(a.state) - rank(b.state) || a.name.localeCompare(b.name));
       assert.deepEqual(M.mcpVisible(mcps, state, filter), want);
+      for (const m of mcps) assert.deepEqual(M.mcpLook(m.state), M.MCP_STATE[m.state] ?? { label: m.state, dot: 'off', rank: Infinity });
     },
     { runs: 300 },
+  );
+});
+
+test('windowIds: entries overlapping [t0, t1) in activity order, plus focusId when set and absent', async () => {
+  await forAll(
+    (R) => ({
+      activity: Array.from({ length: R.int(6) }, (_, i) => {
+        const lastAt = R.int(20);
+        return { id: `c${i}`, lastAt, startedAt: R.pick([null, undefined, Math.max(0, lastAt - R.int(10))]) };
+      }),
+      t0: R.int(20), len: R.int(10), focusId: R.pick([null, undefined, 'c0', 'c3', 'zz']),
+    }),
+    ({ activity, t0, len, focusId }) => {
+      const t1 = t0 + len;
+      const want = activity.filter((a) => (a.startedAt ?? a.lastAt) < t1 && a.lastAt >= t0).map((a) => a.id);
+      if (focusId && !want.includes(focusId)) want.push(focusId);
+      assert.deepEqual(M.windowIds(activity, [t0, t1], focusId), want);
+    },
+    { runs: 400 },
   );
 });
