@@ -6,22 +6,53 @@ For example, a laptop starts a task and goes offline while Claude waits for perm
 
 ## Architecture
 
-![Laptop and phone share one host multiplexer and one Claude adapter. Files and Git use a separate HTTP service.](acp-mux/layers.svg)
+**The host owns the session.** A browser can reach it directly or through a relay. Both modes serve the same Svelte app and expose the same two protocols.
 
-Each device runs a **Codette client**. The client uses the Agent Client Protocol (ACP) for sessions and HTTP for workspace operations. The browser and CLI use the same client.
-
-The **host** maintains a connection to the agent. Its **ACP multiplexer** (mux) serves all devices that share that connection. It acts as an ACP agent toward the devices and as an ACP client toward the agent. Joining a session creates a subscription on the host. It does not start another agent process.
-
-The diagram shows the [Claude ACP adapter](https://github.com/agentclientprotocol/claude-agent-acp) connected over [stdio](https://agentclientprotocol.com/protocol/v2/transports). The adapter translates between ACP and the Claude Agent SDK. Only the adapter needs to understand Claude's message format.
-
-| Component | Responsibility | Independent of |
+| Browser operation | Protocol | Handled by |
 |---|---|---|
-| Browser or CLI | Select a session, edit drafts and display results | Network messages and agent processes |
-| Headless Codette client | Maintain the transcript, session state and pending requests on one device | UI framework and Claude SDK |
-| Relay | Authenticate connections and route messages to the intended endpoint | ACP methods and conversation contents |
-| Multiplexer | Route ACP requests, share updates and coordinate decisions | WebSockets, HTTP, credentials and Claude types |
-| Host runtime | Manage the adapter process and enforce workspace policy | Device UI and transcript rendering |
-| Workspace service | Authorize file, directory and Git operations | Active agent turns |
+| List, create or resume a session, send a prompt, stream a reply, answer a question or cancel a turn | Agent Client Protocol (ACP) over WebSocket | Host ACP multiplexer (mux) |
+| Find saved conversations, page through history, browse files and directories, inspect Git changes | HTTP | Host history and workspace services |
+
+The browser and terminal use the same headless Codette client. It maintains the transcript, session state and pending questions. Each UI selects what to show and keeps its own drafts.
+
+Each client has its own ACP connection to the mux. The mux acts as an ACP agent toward devices and as an ACP client toward the selected agent. All subscribers to a session share one upstream connection. For example, the [Claude ACP adapter](https://github.com/agentclientprotocol/claude-agent-acp) translates between ACP over [stdio](https://agentclientprotocol.com/protocol/v2/transports) and the Claude Agent SDK.
+
+### Local web access without a relay
+
+`codette --local --web` serves the app in the current workspace and issues a local access token. A browser can open a saved conversation or join a running session without relay enrollment. A terminal in that workspace can join the same session with `codette chat` over the private Unix socket.
+
+![Local mode. The browser reaches serveCodette on the host. Its WebSocket connects to the mux in process. HTTP reads go directly to history and workspace services. The terminal joins the mux over a Unix socket.](acp-mux/local.svg)
+
+The web listener binds to loopback by default. It checks the browser origin and authenticates HTTP data requests and WebSocket upgrades before granting access. Listening on another interface requires explicit configuration. The host enforces the same session and workspace permissions on every path.
+
+### Remote web access through the relay
+
+By default, `codette` connects to the relay, which serves the app. The host opens one outbound WebSocket to the relay. Each authenticated browser connection gets a separate channel on that socket. The relay forwards encrypted ACP messages on the channel and sends history and workspace requests to the host as RPCs.
+
+![Remote mode. The browser reaches serveCodette on the relay. One host WebSocket carries separate ACP channels and host RPCs. The terminal still connects directly to the host mux.](acp-mux/remote.svg)
+
+Local and remote access can run together. With `codette --web`, the host serves a local browser and connects to the relay. A local browser, a remote browser and a terminal can all join the same session. The first valid answer to a pending question wins across all three paths.
+
+### The `serveCodette()` module
+
+The host and the relay import the same web server. The caller supplies the listener address and four dependencies.
+
+```js
+const web = await serveCodette({ hostname, port, authenticate, connectAgent, history, workspace })
+```
+
+| Dependency | On the host | On the relay |
+|---|---|---|
+| `authenticate` | Verify the local token and identify the workspace owner. | Verify the browser’s credentials and bind the connection to the authorized account and host. |
+| `connectAgent` | Open a device connection on the selected agent’s mux. | Open an opaque channel to that mux on the host connection. |
+| `history` | Read saved conversation pages from the host. | Forward the page request to the host. |
+| `workspace` | Read files, directories and Git data from the host. | Forward the workspace request to the host. |
+
+`serveCodette()` serves the UI assets and calls `authenticate` before opening a device channel or reading data. It passes the verified identity to the selected service. Each WebSocket gets its own bidirectional stream from `connectAgent`. Closing that socket releases just that stream.
+
+The web server forwards frames in order without interpreting ACP methods. The mux negotiates capabilities and coordinates subscriptions, replay and decisions. The host starts and stops the adapters.
+
+`await web.close()` stops the listener and closes its browser connections. Other listeners, terminal connections and running sessions remain active.
 
 ## Choosing an agent
 
@@ -33,7 +64,7 @@ Each agent has its own adapter connection. A client cannot start a session with 
 
 A device can subscribe to several sessions. A session can have several subscribers or none. Each subscription belongs to one connection and one session. Selecting another chat changes what the UI displays. The client continues to track pending requests in every session it has joined.
 
-The diagram shows a live session while the agent waits for permission. The forked end of each line marks the side that can have many instances.
+For a concrete example, see [two remote browsers sharing one Claude adapter](acp-mux/layers.svg). The diagram below shows a live session while the agent waits for permission. The forked end of each line marks the side that can have many instances.
 
 ```plantuml-svg
 @startuml
@@ -52,7 +83,7 @@ Decision --{ Request
 @enduml
 ```
 
-A device request lasts only as long as its subscription and the underlying permission remain open. Closing a subscription removes its copy of the request. The permission itself belongs to the session and can outlive every subscription.
+A device request lasts only as long as its subscription and the underlying question remain open. Closing a subscription removes its copy of the request. The question itself belongs to the session and can outlive every subscription.
 
 ### What the client observes
 
@@ -145,11 +176,25 @@ sequenceDiagram
 
 If the agent withdraws the request or a user interrupts the turn before a choice wins, the mux closes the affected decisions and dismisses their device requests. It returns `outcome: cancelled` for a permission and `action: cancel` for a form. A delayed approval cannot authorize a tool after cancellation. An interrupt cannot revoke a decision already delivered to the agent.
 
+## Saved history and live sessions
+
+**Reading a conversation does not start an agent.** `GET /api/sessions` lists saved conversations. `GET /api/sessions/:id/history` returns a page of saved transcript entries. An entry in the saved list does not imply that the agent can resume it. ACP `session/list` reports the sessions available through the selected agent.
+
+The browser can show the latest page, load earlier pages on scroll and revisit a completed session while its adapter is offline. A saved tool call describes past activity. Only a live ACP request can ask for a decision.
+
+When a user joins a live session, the client keeps the saved view visible while it builds the live view from `session/resume`. ACP supplies replay, current activity, open requests and subsequent updates. The client switches views after successful synchronization. If synchronization fails, it keeps the saved view marked as historical and offers a retry.
+
+The two sources can overlap. For example, a browser displays a saved assistant message and the agent finishes that message during attachment. The live view shows the completed message once. A late HTTP response cannot replace it with the shorter saved version.
+
+- When two ranges overlap, the client keeps the ACP version of each shared entry. It may prepend the remaining HTTP entries only if it can verify that they lead directly into the replay for that session.
+- An HTTP page offset counts saved records. It cannot serve as an ACP replay cursor. When the client cannot establish a gap-free boundary, it displays the ACP replay on its own and keeps saved history available separately.
+- A reload or reconnect follows the same rules. Reading history never marks a session as attached or recreates a pending question.
+
 ## Joining a running session
 
-When a device joins, it receives the history it requested and the current session state. Existing subscribers continue to receive live updates once, in order. They never receive another device's history replay.
+When a device joins, it receives the ACP replay it requested and the current session state. Existing subscribers continue to receive live updates once, in order. They never receive another device's history replay.
 
-1. The joining device receives the requested history in order. The mux keeps live updates separate so the transcript contains no gaps or duplicate chunks.
+1. The joining device receives the requested ACP replay in order. The mux keeps live updates separate so the transcript contains no gaps or duplicate chunks.
 2. For a requested replay, the mux sends `replay_complete` exactly once, even for empty history. It omits the marker when the device requested no replay. If replay fails before the marker, the client treats the history as incomplete.
 3. The mux synchronizes current activity before it returns the resume result. A session can already be running or waiting for input. The result cannot reset newer state.
 4. The mux issues fresh device requests for permissions and forms that remain open. Historical tool calls alone never authorize actions or recreate prompts.
@@ -158,14 +203,16 @@ These rules apply to both an initial attachment and a reconnect. They follow the
 
 ## Transport and failures
 
-Each device has a separate authenticated channel through the relay. The relay can route encrypted messages without reading their ACP payloads. A host never shares an adapter connection across unrelated accounts. The [authentication and encryption specification](auth.spec.md) defines how the endpoints establish trust.
+A host never shares an adapter connection across unrelated accounts. For remote access, the [authentication and encryption specification](auth.spec.md) defines how the endpoints establish trust. The relay can route a channel without reading its ACP payloads, saved messages or encrypted paths.
 
-File, directory and Git operations use HTTP independently of agent activity. Encrypted paths and HTTP validators allow a browser to revalidate a cached file. A `304` avoids downloading the file again. The relay may still contact the host to check whether the file changed.
+Both deployments preserve HTTP caching. A browser can revalidate a file with an HTTP validator. When the validator matches, the server returns `304` without a response body. The relay may still contact the host to check whether the file changed. The host checks access before returning data or confirming a cached copy.
 
 | Event | Observable result |
 |---|---|
 | A device falls behind | Other devices continue receiving updates. The slow device resynchronizes if it misses data. |
-| A device loses its connection or the relay restarts | The host keeps the agent running. Devices reconnect and resume their sessions. A client never automatically resends a prompt whose acceptance is unknown. |
+| A device loses its connection | The device reconnects and resumes. It never automatically resends a prompt whose acceptance is unknown. |
+| The relay restarts | Local browsers and terminals continue working. Remote devices reconnect on new channels and resume their sessions. |
+| The local web listener stops | Its browsers disconnect. Terminal and relay subscribers continue receiving updates. |
 | The adapter exits | The host invalidates pending requests and reports interrupted work or unknown status. Restoring saved history cannot restore an outstanding callback. |
 
 ## Testing strategy
@@ -179,9 +226,11 @@ flowchart TB
     A --> F{"One fixture per run"}
     B --> F
     F --> D["In-memory channels"]
-    F --> R["Local relay · WS + HTTP"]
+    F --> L["Direct WebSocket to host"]
+    F --> R["WebSocket through relay"]
     F --> E["Authenticated relay · E2EE"]
     D --> M["Same host mux"]
+    L --> M
     R --> M
     E --> M
     M --> S["Scripted ACP agent"]
@@ -192,11 +241,12 @@ flowchart TB
 |---|---|---|
 | Mux unit | Mux, fake peers on both sides | Exact routing, ordering and cleanup under controlled interleavings |
 | Client integration | Two headless clients, mux, in-memory channels, scripted agent | Observable state and decisions converge without sockets or Claude |
-| Relay integration | Same clients and mux, real local server, WS and HTTP, scripted agent | Per-device delivery, disconnects, paths and caching |
+| Relay-less integration | Host running `serveCodette()`, browser, Unix socket CLI and scripted agent | Local authentication, handoff and HTTP reads without a relay |
+| Relay integration | Same web module on the relay, real host connection, scripted agent | Per-device delivery, disconnects, paths and caching |
 | Encrypted integration | Same fixture with enrollment, authentication and E2EE | No cross-channel delivery, no plaintext ACP content, encrypted file revalidation |
 | Adapter integration | Two clients, mux and Claude ACP over local stdio | Negotiation, live resume, permission and history behavior without a relay |
 | Full E2E | Headless clients, production relay, E2EE, host and real Claude ACP | Actual remote session continuity |
-| Browser E2E | Two isolated Playwright contexts, Svelte, production stack and real Claude ACP | User-visible handoff, reload, permission dismissal and files |
+| Browser E2E | Two isolated Playwright contexts, Svelte and real Claude ACP, both locally and through the relay | User-visible handoff, reload, permission dismissal and files |
 
 ### Acceptance cases
 
@@ -210,12 +260,16 @@ flowchart TB
 | M6 | Race a live chunk with resume, interrupt replay, test empty history and change the joiner's roots. | No silent gaps, false completion or changed workspace. Other subscribers remain correct. |
 | M7 | Stall a reader, reconnect with reused IDs, restart relay, then terminate the adapter separately. | Healthy clients progress, stale replies are ignored, adapter loss is surfaced. |
 | M8 | Send a form and a permission together. Join from another device and answer the form there. | Only form-capable subscribers see the question. One valid submission or decline dismisses all copies. The permission stays open. |
+| L1 | Start a relay-less host, prompt from the CLI and answer in a browser. Close both, then reopen the browser. | One session survives. The agent receives the answer once. The host makes no relay connection. |
+| L2 | Try unauthenticated HTTP reads and WebSocket upgrades, then connect from a disallowed browser origin. | Each attempt fails before the host returns private data or opens an agent connection. |
+| H1 | Page through saved history with the adapter stopped. Join while a message streams and delay one HTTP page until after replay. | Browsing starts no agent. The completed message appears once. An unverifiable page boundary keeps the two views separate. |
 | R1 | Route simultaneous replies and session updates over one host socket with two channels and an unrelated account. | Replies reach only the caller. Updates reach only authorized subscribers. |
-| R2 | Fetch a nested path containing spaces and Unicode, repeat with a validator, edit and fetch again. | Same bytes revalidate, edits are visible, encrypted paths stay opaque. Directory and Git reads still work. |
+| R2 | Fetch a nested path containing spaces and Unicode, repeat with a validator, edit and fetch again. | Unchanged data returns `304`. Edits are visible and remote paths stay encrypted. Directory and Git reads still work. |
+| B1 | Join from a terminal and both browsers. Restart the relay during a question. After the remote browser resumes, answer from both browsers and close the local listener. | Unaffected subscribers keep receiving updates. The agent stays active and receives exactly one answer. |
 | E1 | Start from the laptop browser, approve on the phone, reload both and inspect a changed file. | Both show the same completed work, no duplicate permission and current file contents. |
 
-The scripted agent makes timing and failures reproducible. Tests control when requests arrive and check both the public state of each client and the messages the agent receives. M1–M8 cover the mux and client behavior. R1 and R2 require real servers. Browser tests use separate device contexts.
+The scripted agent makes timing and failures reproducible. Tests control when requests arrive and check both the public state of each client and the messages the agent receives. M1–M8 cover the mux and client. L1 and L2 run without a relay. R1 exercises relay routing. Run H1 and the HTTP checks in R2 against both deployments. B1 runs both at once. Browser tests use separate device contexts.
 
-Real-agent tests exercise joining, handoff, conflicting replies and detachment (M2–M5) as well as the complete browser scenario (E1). A real permission request must come from the agent. A skipped run does not establish compatibility.
+Real-agent tests exercise joining, handoff, conflicting replies and detachment (M2–M5) as well as the complete browser scenario (E1) in each deployment. A real permission request must come from the agent. A skipped run does not establish compatibility.
 
 [Implementation notes](acp-mux.implementation.md) include the test fixture, migration steps and replay alternatives.

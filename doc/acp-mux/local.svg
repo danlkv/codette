@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="616" viewBox="0 0 960 616" role="img" aria-labelledby="title desc">
+  <title id="title">Local browser without a relay</title>
+  <desc id="desc">The browser connects to serveCodette on the host. Its WebSocket connects directly to the ACP mux. HTTP requests read history and workspace data from local services. A terminal joins the same mux over a Unix socket.</desc>
+  <style>
+    text { font: 16px "DejaVu Sans", sans-serif; fill: #192e42; text-anchor: middle }
+    .key { font-size: 13px; font-weight: bold; letter-spacing: 1.8px; text-anchor: start }
+    .heading { font-size: 19px; font-weight: bold }
+    .label { font-size: 15px; fill: #41586b }
+    .code { font: 15px "DejaVu Sans Mono", monospace }
+    .left { text-anchor: start }
+    .frame { fill: #edf2f7; stroke: #bacad9; stroke-width: 1.4 }
+    .panel { fill: #fff; stroke: #b2c5d4; stroke-width: 1.3 }
+    .session { fill: #e5efff; stroke: #90b8f2; stroke-width: 1.3 }
+    .data { fill: #e0f5ef; stroke: #7cbfae; stroke-width: 1.3 }
+    .line { fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round }
+    .blue { stroke: #245fbc }
+    .green { stroke: #08755c }
+    .acp { fill: #174f9e }
+    .http { fill: #08634f }
+  </style>
+  <rect width="960" height="616" fill="#fafbfd" rx="16"/>
+  <text class="key" x="26" y="42">LOCAL</text>
+  <text class="heading left" x="26" y="73">Relay-less</text>
+
+  <!-- The client and its two browser protocols stay in place in both views. -->
+  <rect class="panel" x="266" y="18" width="648" height="72" rx="10"/>
+  <g class="line" stroke="#526b80">
+    <rect x="433" y="33" width="26" height="19" rx="3"/>
+    <path d="M433 39h26M438 36h1"/>
+  </g>
+  <text class="heading" x="605" y="50">Browser · Codette client</text>
+  <text class="label" x="590" y="75">Svelte UI</text>
+  <g class="line blue" transform="translate(424 91)"><path d="M-5 5L0 0 5 5M0 0V61M-5 56L0 61 5 56"/></g>
+  <g class="line green" transform="translate(756 91)"><path d="M-5 5L0 0 5 5M0 0V61M-5 56L0 61 5 56"/></g>
+  <text class="acp left" x="437" y="126">ACP over WebSocket</text>
+  <text class="http left" x="769" y="126">HTTP</text>
+
+  <rect class="frame" x="244" y="154" width="692" height="440" rx="15"/>
+  <text class="key" x="267" y="181">HOST</text>
+  <rect class="panel" x="266" y="194" width="648" height="91" rx="10"/>
+  <text x="590" y="220" class="heading">serveCodette()</text>
+  <rect class="session" x="277" y="235" width="294" height="39" rx="6"/>
+  <rect class="data" x="609" y="235" width="294" height="39" rx="6"/>
+  <text x="424" y="260" class="acp">Device connection</text>
+  <text x="756" y="260" class="http">HTTP routes</text>
+  <text class="label" x="650" y="181">Serve the UI · verify the local token</text>
+
+  <!-- The blue route carries session traffic. The green route serves reads. -->
+  <g class="line blue"><path d="M27 169h27"/></g>
+  <text class="acp left" x="66" y="174">Live session</text>
+  <g class="line green"><path d="M27 200h27"/></g>
+  <text class="http left" x="66" y="205">History and files</text>
+  <text class="acp left" x="438" y="350">In process</text>
+  <text class="http left" x="770" y="350">Direct reads</text>
+  <g class="line blue" transform="translate(424 286)"><path d="M-5 5L0 0 5 5M0 0V138M-5 133L0 138 5 133"/></g>
+  <g class="line green" transform="translate(756 286)"><path d="M-5 5L0 0 5 5M0 0V138M-5 133L0 138 5 133"/></g>
+
+  <!-- Local terminal access is independent of the web listener. -->
+  <rect class="panel" x="19" y="419" width="151" height="90" rx="10"/>
+  <path d="M82 433l7 6-7 6m12 0h11" class="line" stroke="#526b80"/>
+  <text class="heading" x="94" y="471">Terminal</text>
+  <text class="code" x="94" y="493">codette chat</text>
+  <path d="M177 458l-5 5 5 5m-5-5h92m-5-5 5 5-5 5" class="line blue"/>
+  <text class="acp" x="216" y="450">ACP</text>
+  <text class="label" x="217" y="487">Unix</text>
+  <text class="label" x="217" y="505">socket</text>
+
+  <rect class="session" x="266" y="426" width="316" height="74" rx="10"/>
+  <text class="heading acp" x="424" y="456">ACP multiplexer</text>
+  <text class="label" x="424" y="481">Subscriptions · replay · decisions</text>
+  <g class="line blue" transform="translate(424 502)"><path d="M-5 5L0 0 5 5M0 0V34M-5 29L0 34 5 29"/></g>
+  <text class="label left" x="437" y="524">ACP over stdio</text>
+  <rect class="panel" x="266" y="538" width="316" height="40" rx="8"/>
+  <text x="424" y="564">Selected agent adapter</text>
+  <rect class="data" x="598" y="426" width="316" height="152" rx="10"/>
+  <text class="heading http" x="756" y="458">History</text>
+  <text class="label" x="756" y="482">Saved conversation pages</text>
+  <path stroke="#9ecebf" d="M619 502h274"/>
+  <text class="heading http" x="756" y="534">Workspace</text>
+  <text class="label" x="756" y="558">Files · directories · Git</text>
+</svg>

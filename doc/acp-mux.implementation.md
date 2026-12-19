@@ -23,9 +23,19 @@ The headless client and the mux each send `capabilities.elicitation.form: {}` in
 | [ChatLayout](../client/src/lib/ChatLayout.svelte) connects, parses Claude lines, reconciles history and handles prompts for the selected chat. | The UI observes a headless Codette client. Changing the visible chat leaves other pending requests intact. |
 | [Host session code](../host/session.js) spawns Claude or calls its SDK directly. | The host starts an ACP adapter. The adapter owns Claude-specific calls and message translation. |
 | [Relay](../server/src/index.js) broadcasts selected event types and forwards browser messages over a shared host socket. | The relay routes opaque, individually addressable channels. The mux decides which devices receive each ACP message. |
-| [HTTP workspace reads](../client/src/utils/api.js) and history requests go through the relay to host RPC. | Keep workspace HTTP. Move active conversation synchronization to ACP once history and replay parity are demonstrated. |
+| [HTTP workspace reads](../client/src/utils/api.js) and history requests go through the relay to host RPC. | `serveCodette()` exposes the same HTTP routes on the host and relay. Saved history stays available over HTTP. ACP synchronizes live conversations. |
 
-Keep HTTP history available while moving each view to ACP. Use one history source per view. Appending both sources would duplicate messages.
+### Serving the browser
+
+Extract static asset serving, browser WebSocket upgrades and HTTP routes from [the server](../server/src/index.js) into `serveCodette()`. Keep enrollment and host registration in the relay. Package the built Svelte assets with both entry points. The local listener and [Unix socket](../host/socket.js) must share the host’s workspace runtime even when a browser connects first.
+
+Move the file, Git and history handlers in [the host](../host/index.js) behind functions that check the caller’s access and resolve the workspace from trusted session state. Call those functions directly for local HTTP and through host RPC for remote HTTP. Keep the HTTP routes, validators and browser tests common to both.
+
+### History handoff
+
+[The history reader](../client/src/utils/api.js) uses `offset` and `limit`. The host counts source lines before filtering them. The pinned ACP SDK supports replay from the start of retained history. A line number cannot identify the same point in that replay.
+
+First implement [the separate views](acp-mux.spec.md#saved-history-and-live-sessions). Keep the saved page visible while the client builds the ACP transcript, then replace it after replay and state synchronization. Discard responses for an earlier view. Combine older pages with live replay only when the host can prove continuity, for example with stable entry IDs and a shared transcript revision. Test delayed pages, overlapping messages and a rewritten history file.
 
 ## Client API sketch
 
@@ -107,7 +117,7 @@ The [testing strategy and acceptance cases](acp-mux.spec.md#testing-strategy) de
 The fixture supplies an isolated workspace and agent, two clients, bounded event waits and cleanup. Keep transport branches out of scenario code. This example uses a scripted agent. A real-agent run must observe a genuine permission request, never inject a fake one.
 
 ```ts
-for (const setup of [inMemory, localRelay, encryptedRelay]) {
+for (const setup of [inMemory, localWeb, localRelay, encryptedRelay]) {
   test(setup.name + " / handoff", async t => {
     const { laptop, phone, agent, cwd } = await setup(t)
     const s = await laptop.create({ cwd })
@@ -133,7 +143,7 @@ Use explicit barriers and event deadlines instead of sleeps. Assert against publ
 
 1. Verify [initialization](https://agentclientprotocol.com/protocol/v2/initialization), live replay, [permission handling](https://agentclientprotocol.com/protocol/v2/tool-calls) and [request cancellation](https://agentclientprotocol.com/protocol/v2/cancellation) against the pinned adapter. Check discovery and restoration of sessions created outside Codette.
 2. Build the standalone mux and two-client in-memory fixture. Decide the replay strategy from M6. Verify refusal of unsupported capabilities and handling of pending requests after a disconnect.
-3. Add relay channel routing and the HTTP regression cases. Reuse the same client scenarios through authenticated, encrypted connections.
-4. Connect Svelte and the CLI to the headless client. Keep the current path available until live-agent and browser acceptance passes, including history, model settings, tools and workspace access.
+3. Connect Svelte to the headless client through the host’s `serveCodette()` listener. Exercise local browser and terminal handoff, saved history and HTTP caching without a relay.
+4. Mount the same web module on the relay. Add per-device channel routing and repeat the scenarios through authenticated, encrypted connections. Exercise both listeners on one host. Keep the existing browser path available until the live-agent and browser cases pass.
 
 Defer a generic RPC framework, multi-provider orchestration, a browser implementation of the Claude SDK and arbitrary third-party client support. The first milestone is a reproducible two-device handoff.

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="768" viewBox="0 0 880 768" role="img" aria-labelledby="title desc">
-  <title id="title">Two Codette clients share a host and one Claude ACP adapter</title>
-  <desc id="desc">Each device uses an ACP connection over an encrypted channel. The relay routes these channels to one host multiplexer. Separate HTTP requests reach workspace handlers. The multiplexer owns one stdio connection to Claude.</desc>
+  <title id="title">Two remote browsers share a host and one Claude ACP adapter</title>
+  <desc id="desc">Each device uses an ACP connection over an encrypted channel. The relay routes these channels to one host multiplexer. Separate HTTP requests reach history and workspace handlers. The multiplexer owns one stdio connection to Claude.</desc>
   <style>
     text { font: 16px system-ui, sans-serif; fill: #203442; text-anchor: middle }
     .title { font-size: 19px; font-weight: 650 }
@@ -22,7 +22,7 @@
       <rect class="acp" x="16" y="86" width="172" height="40" rx="7"/>
       <text x="102" y="112">ACP client</text>
       <rect class="files" x="204" y="86" width="172" height="40" rx="7"/>
-      <text x="290" y="112">Workspace API</text>
+      <text x="290" y="112">HTTP reads</text>
     </g>
     <g id="arrows" class="link">
       <path d="M-5 6L0 0 5 6M0 0V69M-5 63L0 69 5 63"/>
@@ -36,7 +36,7 @@
     <rect x="547" y="37" width="17" height="30" rx="3"/>
     <path d="M552 42h7m-6 20h5"/>
   </g>
-  <text class="title" x="245" y="59">Laptop · CLI</text>
+  <text class="title" x="245" y="59">Laptop · Svelte UI</text>
   <text class="title" x="686" y="59">Phone · Svelte UI</text>
   <g class="blue"><use href="#arrows" x="132" y="154"/><use href="#arrows" x="560" y="154"/></g>
   <g class="green"><use href="#arrows" x="320" y="154"/><use href="#arrows" x="748" y="154"/></g>
@@ -45,7 +45,7 @@
   <text x="624" y="197" class="note">WS · B</text>
   <text x="794" y="197" class="note">HTTP</text>
   <rect x="30" y="230" width="820" height="71" rx="12" fill="#e8eef3" stroke="#b8c7d2"/>
-  <text class="title" x="440" y="258">Codette relay</text>
+  <text class="title" x="440" y="258">Codette relay · serveCodette()</text>
   <text class="note" x="440" y="282">Authenticates devices · routes opaque channels · forwards HTTP requests</text>
   <rect x="30" y="364" width="820" height="240" rx="14" fill="#edf2f6" stroke="#9eb3c1"/>
   <text class="tag" x="122" y="391">CODETTE HOST</text>
@@ -62,10 +62,10 @@
   <text x="326" y="533" class="note">IDs · subscriptions · pending decisions · replay</text>
   <text x="326" y="561">One host-owned ACP connection</text>
   <rect class="files" x="620" y="411" width="208" height="170" rx="10"/>
-  <text x="724" y="458" class="title">Workspace</text>
+  <text x="724" y="458" class="title">HTTP services</text>
   <text x="724" y="490">Files and directories</text>
   <text x="724" y="515">Git operations</text>
-  <text x="724" y="553" class="note">Host RPC handlers</text>
+  <text x="724" y="553" class="note">Saved history</text>
   <use href="#arrows" x="326" y="587" class="gold"/>
   <text x="446" y="637" class="note">ACP · JSON-RPC over stdio</text>
   <rect class="agent" x="52" y="663" width="548" height="82" rx="12"/>
