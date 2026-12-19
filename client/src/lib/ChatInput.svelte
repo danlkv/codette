@@ -5,18 +5,19 @@
   import { tick } from 'svelte';
   import { slashRegistry, modelRegistry } from '../store.js';
   import { CODETTE_COMMANDS, SDK_MAPPED, modelArgs } from './commands.js';
-  let { disabled = false, placeholder = 'Message Claude…', sendLabel = 'send', onSend, header } = $props();
+  let { agentId = 'claude', disabled = false, placeholder = 'Message Claude…', sendLabel = 'send', onSend, header } = $props();
 
   let value = $state('');
   let el = $state();
 
   // Suggestions = codette commands ∪ SDK-mapped commands (when the active
   // registry lacks them) ∪ active registry. See doc/main.spec.md.
+  let modelChoices = $derived(agentId === 'claude' ? modelArgs($modelRegistry) : []);
   let slashCmds = $derived([
     ...CODETTE_COMMANDS.map(c => ({ cmd: c.cmd, desc: c.desc })),
     ...SDK_MAPPED.filter(c => !$slashRegistry.includes(c.cmd.slice(1)))
       .map(c => ({ cmd: c.cmd, desc: c.desc,
-        args: c.cmd === '/model' ? modelArgs($modelRegistry) : c.args })),
+        args: c.cmd === '/model' ? modelChoices : c.args })),
     ...$slashRegistry.map(n => ({ cmd: '/' + n, desc: '' })),
   ]);
 

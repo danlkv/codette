@@ -298,7 +298,7 @@ function listSessions() {
           } catch {}
           const sess = agents.get(id);
           const agentState = sess ? (sess.streaming ? 'running' : 'idle') : null;
-          sessions.push({ id, title, ts, agentState, msgCount, cwd, ...(names[id] && { name: names[id] }) });
+          sessions.push({ id, agentId: 'claude', title, ts, agentState, msgCount, cwd, ...(names[id] && { name: names[id] }) });
         }
       } catch {}
     }
@@ -348,8 +348,8 @@ async function hostSend(obj) {
 // completion.
 let modelList = [];
 
-function sendSessionList() {
-  hostSend({ type: 'session_list', sessions: listSessions(), hostCwd: process.cwd(), models: modelList });
+function sendSessionList(sessions = listSessions()) {
+  hostSend({ type: 'session_list', sessions, hostCwd: process.cwd(), models: modelList, agents: [{ id: 'claude', name: 'Claude' }] });
 }
 
 function setModelList(models) {
@@ -458,9 +458,9 @@ function startSession(extraArgs = [], sessionIdHint = null, overrideCwd = null, 
     if (newId) {
       const list = listSessions();
       if (!list.find(s => s.id === newId)) {
-        list.unshift({ id: newId, title: '', ts: Date.now(), agentState: 'idle', msgCount: 0, cwd: ev.cwd || null });
+        list.unshift({ id: newId, agentId: 'claude', title: '', ts: Date.now(), agentState: 'idle', msgCount: 0, cwd: ev.cwd || null });
       }
-      hostSend({ type: 'session_list', sessions: list, hostCwd: process.cwd(), models: modelList });
+      sendSessionList(list);
     }
   };
 
@@ -910,6 +910,10 @@ async function handleServerMessage(data) {
       if (sessionId === '__new__') {
         const cwd = msg.cwd || null;
         const settings = msg.codette_settings ?? {};
+        if (settings.agentId && settings.agentId !== 'claude') {
+          log('warn', 'unsupported agent', { agentId: settings.agentId });
+          return;
+        }
         if (cwd) {
           if (!cwdAllowed(cwd)) {
             log('error', 'new_session: cwd outside allowed root', { cwd, root: process.cwd(), allowed: ALLOWED_PREFIXES });

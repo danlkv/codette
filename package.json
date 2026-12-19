@@ -7,12 +7,16 @@
   "scripts": {
     "test": "npx playwright test --config tests/playwright.config.js",
     "test:headed": "npx playwright test --config tests/playwright.config.js --headed",
-    "test:unit": "node --test 'server/src/**/*.test.js' 'client/src/**/*.test.js' 'host/*.test.js' 'host/dashboard/**/*.test.js'"
+    "test:unit": "node --test 'server/src/**/*.test.js' 'client/src/**/*.test.js' 'host/*.test.js' 'host/dashboard/**/*.test.js'",
+    "test:acp": "node --test tests/acp/*.node.js",
+    "test:adapters": "node --test tests/acp/adapters/*.node.js",
+    "test:agent-picker": "npm run build --prefix client && node --test tests/acp/agents.browser.js"
   },
   "devDependencies": {
     "@playwright/test": "^1.52.0"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "2.15.0",
     "jose": "^6.2.3",
     "ws": "^8.21.0"
   }

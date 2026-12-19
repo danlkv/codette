@@ -23,6 +23,12 @@ The diagram shows the [Claude ACP adapter](https://github.com/agentclientprotoco
 | Host runtime | Manage the adapter process and enforce workspace policy | Device UI and transcript rendering |
 | Workspace service | Authorize file, directory and Git operations | Active agent turns |
 
+## Choosing an agent
+
+When the host offers more than one agent, the user chooses an agent before starting a session. The session list and chat header identify the agent. A model change selects a model within that agent. It never moves the session to a different agent.
+
+Each agent has its own adapter connection. A client cannot start a session with an unavailable agent. If an agent becomes unavailable, the client keeps the draft and asks the user to choose again.
+
 ## Sessions and subscriptions
 
 A device can subscribe to several sessions. A session can have several subscribers or none. Each subscription belongs to one connection and one session. Selecting another chat changes what the UI displays. The client continues to track pending requests in every session it has joined.

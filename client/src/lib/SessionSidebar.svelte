@@ -2,6 +2,7 @@
 <!-- Copyright 2026 Danylo Lykov -->
 
 <script>
+  import { agentName, legacyAgents } from './agents.js';
   import { fmtAge } from '../utils/time.js';
   import { getSettings, saveSettings } from '../utils/storage.js';
   import { setSessionName } from '../utils/api.js';
@@ -10,6 +11,7 @@
 
   let {
     sessions = [],
+    agents = legacyAgents,
     currentId = null,
     open = true,
     hostCwd = null,
@@ -30,6 +32,8 @@
   let confirmTimer = $state(null);
   let showNew = $state(false);
   let newCwd = $state('');
+  let selection = $state(null);
+  let agentId = $derived(agents.some(a => a.id === selection) ? selection : agents[0]?.id);
   let inlineFiles = $state(getSettings('inlineFiles'));
   let htmlRender = $state(getSettings('htmlRender'));
 
@@ -55,9 +59,10 @@
   }
 
   function startNew() {
+    if (!agentId) return;
     saveSettings('inlineFiles', inlineFiles);
     saveSettings('htmlRender', htmlRender);
-    onNewSession?.(newCwd.trim() || null, { inlineFiles, htmlRender });
+    onNewSession?.(newCwd.trim() || null, { inlineFiles, htmlRender, agentId });
     showNew = false;
     newCwd = hostCwd || '';
   }
@@ -117,9 +122,18 @@
   </div>
   {#if showNew}
     <form class="new-form" onsubmit={(e) => { e.preventDefault(); startNew(); }}>
+      {#if agents.length > 1}
+        <fieldset class="agent-picker">
+          <legend>Agent</legend>
+          {#each agents as agent (agent.id)}
+            <button type="button" aria-pressed={agentId === agent.id}
+              onclick={() => selection = agent.id}>{agent.name}</button>
+          {/each}
+        </fieldset>
+      {/if}
       <!-- svelte-ignore a11y_autofocus -->
       <input class="new-input" bind:value={newCwd} placeholder="/path/to/project" autofocus />
-      <button class="new-start" type="submit">Start</button>
+      <button class="new-start" type="submit" disabled={!agentId}>Start</button>
     </form>
     <label class="inline-files-toggle">
       <input type="checkbox" bind:checked={inlineFiles} />
@@ -142,6 +156,7 @@
                 {:else if s.agentState === 'running'}
                   <span class="dot running"></span>
                 {/if}
+                <span class="agent-name">{agentName(agents, s.agentId)}</span>
                 <span class="time">{fmtAge(s.ts)}</span>
                 {#if s.msgCount}<span class="count">{s.msgCount}</span>{/if}
                 {#if s.cwd}<span class="cwd" title={s.cwd}>{s.cwd.split('/').filter(Boolean).pop() ?? s.cwd}</span>{/if}
@@ -249,8 +264,22 @@
     padding: 0 2px; transition: color .15s;
   }
   .new-btn:hover, .new-btn[aria-pressed="true"] { color: var(--accent-light); }
+  .agent-picker {
+    display: flex; align-items: center; gap: 4px; border: 0;
+    padding: 0; margin: 0 0 4px; flex-basis: 100%; min-width: 0;
+    font-size: .75rem;
+  }
+  .agent-picker legend { float: left; margin-right: auto; color: var(--text-muted); }
+  .agent-picker button {
+    background: var(--bg-elevated); color: var(--text-muted); font: inherit;
+    border: 1px solid var(--border); border-radius: 5px; padding: 6px 10px; cursor: pointer;
+  }
+  .agent-picker button[aria-pressed="true"] {
+    color: var(--accent-light); border-color: currentColor; font-weight: 600;
+  }
+  .agent-name { font-size: .68rem; color: var(--text-muted); }
   .new-form {
-    display: flex; gap: 4px; padding: 6px 8px;
+    display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 8px;
     border-bottom: 1px solid var(--border); flex-shrink: 0;
   }
   .new-input {

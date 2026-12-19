@@ -2,6 +2,15 @@
 
 The [session specification](acp-mux.spec.md) defines what users and clients can rely on. These notes describe how to get there from master at `2d56e52`. The baseline is the [existing protocol](protocol.spec.md). The prototype targets [ACP v2 Preview](https://agentclientprotocol.com/announcements/acp-v2-preview).
 
+## Running the prototype
+
+From the repository root, run `npm ci` and `npm run test:acp`. This uses the ACP SDK's in-memory connections, two headless Codette clients and a scripted agent. No credentials or network are needed after installation.
+
+- **Real adapter checks.** Run `npm ci --prefix tests/acp/adapters` and `npm run test:adapters`. The separate lockfile keeps agent binaries out of the ordinary test install. Each test uses a temporary home and workspace without account credentials. Claude can create and resume an empty session there. Codex requires authentication to list sessions. These checks do not submit prompts to a model.
+- **Browser check.** Run `npm ci --prefix client`, install Playwright Chromium if needed, then run `npm run test:agent-picker`. A scripted host advertises Claude and Codex. The test checks the selection sent with the first prompt and the agent labels. The production host advertises only Claude.
+
+The prototype uses one workspace per mux. The adapter handles ACP over stdio. The mux uses the SDK for per-connection request IDs and cancellation. The mux lists sessions created during its lifetime. A joining client gets a snapshot of messages, tool calls and foreground state. The mux refuses a full replay when it encounters unsupported updates or exceeds its replay budget. It does not restore stored sessions or connect to the production relay yet.
+
 ## Migration
 
 | Today | Proposed |

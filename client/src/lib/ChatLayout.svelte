@@ -9,6 +9,7 @@
   import { messages, lastCost, lastUsage, lastContextUsage, hostStatus, wsOk, colorScheme, highContrast, vibrateOnDone, fontStyle, syntaxTheme, accentColor,
            sessions, currentSessionId, sessionData, showFileChips, slashRegistry, modelRegistry } from '../store.js';
   import { createParser } from './parser.js';
+  import { agentName, legacyAgents } from './agents.js';
   import { decide } from './commands.js';
   import { fetchHistory, deleteSession } from '../utils/api.js';
   import { refreshToken } from '../utils/auth-refresh.js';
@@ -125,7 +126,12 @@
   let awaitingNewSession = false;
   const pendingPerms = new Map(); // toolUseId → permFields; drained after commitTool
   let pendingCwd = null;
-  let pendingSettings = null;
+  let pendingSettings = $state(null);
+  let agents = $state(legacyAgents);
+  let activeAgentId = $derived($currentSessionId === '__new__' || !$currentSessionId
+    ? pendingSettings?.agentId ?? agents[0]?.id
+    : $sessions.find(s => s.id === $currentSessionId)?.agentId ?? 'claude');
+  let activeAgentName = $derived(agentName(agents, activeAgentId));
   let pendingModel = null;   // /model picked before the session exists
 
   let currentAgentState = $derived($sessions.find(s => s.id === $currentSessionId)?.agentState ?? null);
@@ -142,7 +148,7 @@
       : $hostStatus !== 'connected'
         ? 'Waiting for host…'
         : currentAgentActive
-          ? 'Message Claude… (/ for commands)'
+          ? `Message ${activeAgentName}… (/ for commands)`
           : 'Send to start… (/ for commands)');
 
   // Hash helpers: format is #username/sessionId (legacy: #sessionId)
@@ -375,6 +381,7 @@
       }
 
       if (msg.type === 'session_list') {
+        agents = msg.agents ?? legacyAgents;
         const incoming = dedupById(msg.sessions ?? []);
         sessions.update(list => {
           const filesMap = new Map(list.map(s => [s.id, s.files]));
@@ -571,11 +578,13 @@
 
     const sid = get(currentSessionId);
     if (!sid || sid === '__new__') {
+      if (!agents.some(a => a.id === activeAgentId)) {
+        sysMsg('Selected agent unavailable. Choose an available agent in New session.');
+        return;
+      }
       awaitingNewSession = true;
       clearFn?.();
-      const settings = (pendingSettings || pendingModel)
-        ? { ...(pendingSettings ?? {}), ...(pendingModel && { model: pendingModel }) }
-        : undefined;
+      const settings = { ...pendingSettings, agentId: activeAgentId, ...(pendingModel && { model: pendingModel }) };
       pendingModel = null;
       wsSend({ type: 'user', sessionId: '__new__', message: { role: 'user', content: text }, cwd: pendingCwd ?? hostCwd, codette_settings: settings });
       return;
@@ -604,9 +613,11 @@
     dashboardOpen = false;
     pendingCwd = cwd || null;
     pendingSettings = settings;
+    pendingModel = null;
     fileViewPath = null;
     diffViewCommit = null; diffViewFile = null;
     saveCurrentCache();
+    sessionTitle = '';
     history.pushState(null, '', makeHash('new'));
     currentSessionId.set('__new__');
     currentLines = [];
@@ -649,7 +660,7 @@
     <div class="indicators">
       <span class="dot" class:on={$hostStatus === 'connected'}>host</span>
       <span class="dot" class:on={$wsOk}>ws</span>
-      <span class="dot ai" class:on={currentAgentActive} class:idle={currentAgentState === 'idle'}>ai</span>
+      <span class="dot ai" class:on={currentAgentActive} class:idle={currentAgentState === 'idle'}>{activeAgentName}</span>
       {#if $lastCost != null}
         <span class="cost">${$lastCost.toFixed(4)}</span>
       {/if}
@@ -745,6 +756,7 @@
       <div class="backdrop" onclick={() => sidebarOpen = false} aria-hidden="true"></div>
     {/if}
     <SessionSidebar
+      {agents}
       sessions={$sessions}
       currentId={$currentSessionId}
       open={sidebarOpen}
@@ -804,6 +816,7 @@
           </div>
         </div>
         <ChatInput
+          agentId={activeAgentId}
           disabled={inputDisabled || sendPending}
           placeholder={inputPlaceholder}
           sendLabel={sendPending ? '…' : currentAgentActive ? 'send' : 'send & start'}
