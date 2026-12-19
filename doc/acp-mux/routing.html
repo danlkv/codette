@@ -221,10 +221,10 @@
               direction: -1,
             },
             {
-              titles: ['Cancel 17', 'Allow 42'],
-              route: ['A / 17 closed', 'B / 42 wins'],
+              titles: ['Cancel 8', 'Allow 8'],
+              route: ['A / 8 closed', 'B / 8 wins'],
               head: 'One pending permission',
-              detail: '8 → A / 17, B / 42',
+              detail: '8 → A / 8, B / 8',
               wire: 'Allow · ID 8',
               direction: 1,
             },
@@ -282,7 +282,7 @@
           root.querySelector('.summary').textContent = [
             'Two requests with ID 7 get different IDs on the shared connection.',
             'Updates for S go to subscribed devices A and B.',
-            'Phone approval closes the laptop request and returns one answer to Claude.',
+            'Both devices receive request 8. The phone approves it, so the mux cancels 8 on the laptop and answers Claude once.',
             'The phone catches up while the laptop continues to receive live updates.',
           ][mode];
           draw();

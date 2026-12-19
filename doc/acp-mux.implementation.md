@@ -84,35 +84,9 @@ This diagram assumes the mux can identify the replay boundary. Sending a resume 
 
 If the adapter cannot isolate replay, have the host retain history from session creation or restore. When a device joins, record the last update in that history. Queue subsequent updates for that device. Replay history through the recorded update, synchronize state and deliver queued updates in order. Keep permission requests separate from historical messages. Bound retention and fail a join explicitly when the required prefix is unavailable. Reconstructing valid replay from live deltas requires ACP-specific work. Do not ship a raw frame log as a complete history.
 
-## Testing strategy
+## Running the acceptance cases
 
-**Run the same scenario with two real Codette clients.** The fixture selects the transport. The scenario uses the same client API in every run. Separate end-to-end tests exercise the browser and the real Claude adapter.
-
-```mermaid
-flowchart TB
-    Test["Permission handoff scenario"] --> A["Codette client A"]
-    Test --> B["Codette client B"]
-    A --> F{"One fixture per run"}
-    B --> F
-    F --> D["In-memory channels"]
-    F --> R["Local relay · WS + HTTP"]
-    F --> E["Authenticated relay · E2EE"]
-    D --> M["Same host mux"]
-    R --> M
-    E --> M
-    M --> S["Scripted ACP agent"]
-    M --> C["Real Claude ACP adapter"]
-```
-
-| Level | Real components | Primary assertion |
-|---|---|---|
-| Mux unit | Mux, fake peers on both sides | Exact routing, ordering and cleanup under controlled interleavings |
-| Client integration | Two headless clients, mux, in-memory channels, scripted agent | Observable state and decisions converge without sockets or Claude |
-| Relay integration | Same clients and mux, real local server, WS and HTTP, scripted agent | Per-device delivery, disconnects, paths and caching |
-| Encrypted integration | Same fixture with enrollment, authentication and E2EE | No cross-channel delivery, no plaintext ACP content, encrypted file revalidation |
-| Adapter integration | Two clients, mux and pinned Claude ACP over local stdio | Negotiation, live resume, permission and history behavior without a relay |
-| Full E2E | Headless clients, production relay, E2EE, host and real Claude ACP | Actual remote session continuity |
-| Browser E2E | Two isolated Playwright contexts, Svelte, production stack and real Claude ACP | User-visible handoff, reload, permission dismissal and files |
+The [testing strategy and acceptance cases](acp-mux.spec.md#testing-strategy) define the required coverage.
 
 ### Reusable scenario
 
@@ -137,22 +111,7 @@ for (const setup of [inMemory, localRelay, encryptedRelay]) {
 }
 ```
 
-### Acceptance cases
-
-| ID | Exercise | Pass condition |
-|---|---|---|
-| M1 | Two clients initialize and send the same RPC ID. Return replies in reverse order. | One adapter connection, correct replies, no leaked mappings. |
-| M2 | A prompts in S, B joins mid-stream, another session T is active. | Matching ordered transcript for S, no duplicated chunks, no traffic from T without a subscription. |
-| M3 | Disconnect A before B joins an outstanding permission. | B can answer without the original caller. Reconnected A sees no stale prompt. |
-| M4 | Deliver opposite selections in both orders, then repeat with cancellation first. | At most one explicit decision reaches the adapter. Cancellation first authorizes nothing. |
-| M5 | Close one attachment, then all devices during generation. | No implicit cancel or close. Reattach to the same live session. |
-| M6 | Race a live chunk with resume, interrupt replay, test empty history and change the joiner's roots. | No silent gaps, false completion or changed workspace. Other subscribers remain correct. |
-| M7 | Stall a reader, reconnect with reused IDs, restart relay, then terminate the adapter separately. | Healthy clients progress, stale replies are ignored, adapter loss is surfaced. |
-| R1 | Route simultaneous replies and session updates over one host socket with two channels and an unrelated account. | Replies reach only the caller. Updates reach only authorized subscribers. |
-| R2 | Fetch a nested path containing spaces and Unicode, repeat with a validator, edit and fetch again. | Same bytes revalidate, edits are visible, encrypted paths stay opaque. Directory and Git reads still work. |
-| E1 | Start from the laptop browser, approve on the phone, reload both and inspect a changed file. | Both show the same completed work, no duplicate permission and current file contents. |
-
-Run M1–M7 with controlled peers where fault injection is required. Repeat all observable scenarios across the three scripted client fixtures. Run R1–R2 through real servers. Exercise M2–M5 and E1 with real Claude before switching the default. Retain the [Playwright suite](../tests/playwright.config.js) and existing login, enrollment and command coverage. Include scripted browser runs for reproducible UI regressions.
+Repeat the shared scenarios with each scripted fixture. Retain the [Playwright suite](../tests/playwright.config.js) and existing login, enrollment and command coverage. Include scripted browser runs for reproducible UI regressions.
 
 Use explicit barriers and event deadlines instead of sleeps. Assert against public client state and recorded agent traffic. Record redacted channel, session and request IDs on failure. Tear down processes, sockets, temporary workspaces and browser contexts on both success and failure. Pin the adapter version and record negotiated capabilities. Report missing credentials or unavailable real-agent runs as skipped, never as evidence of parity. Keep live runs isolated from personal sessions and limit tool permissions to the test workspace.
 

@@ -59,19 +59,28 @@ A device request lasts only as long as its subscription and the underlying permi
 
 The mux negotiates capabilities with each device separately. It advertises only features it can deliver through the shared agent connection. A device cannot change another device's negotiated capabilities, workspace roots or MCP servers. The mux rejects incompatible clients and unauthorized operations. When the agent asks a client to run a command or write a file, the mux selects one authorized executor or rejects the request.
 
-| ACP message | What the mux does |
-|---|---|
-| `initialize` | Negotiates the capabilities of this connection. |
-| `session/list`, `session/prompt`, `session/set_config_option` | Sends the result or error only to the caller. Subscribers receive any resulting session updates. |
-| `session/new` | Subscribes the creator and delivers any updates that arrived before the session ID was known. |
-| `session/resume` | Restores an inactive session or joins a live one without changing its configuration. |
-| `session/update` | Delivers updates in order to authorized subscribers. Only the joining device receives its replay. |
-| `session/request_permission` | Sends each eligible subscriber a separate request for the same decision. |
-| `$/cancel_request` | Identifies the request on the sender's connection. If the agent withdraws a question, the mux withdraws every copy. |
-| `session/cancel` | Interrupts the shared turn and invalidates its pending decisions. |
-| `session/close` | Ends the caller's subscription. Other devices stay attached. |
+The arrows show the direction of each request or notification. Responses travel back to the caller. The mux can answer directly when it already has the necessary state.
 
-RPC request IDs are local to a connection and direction. If two devices both send request 7, the mux distinguishes the calls and sends each reply to the right caller with its original ID and type. A reconnect creates a new connection even when the device reuses an ID. A late reply cannot cross that boundary.
+| ACP message | Direction | What the mux does |
+|---|---|---|
+| `initialize` | Device → mux and mux → agent, independently | Negotiates the capabilities of this connection. |
+| `session/list`, `session/prompt`, `session/set_config_option` | Device → mux → agent | Sends the result or error only to the caller. Subscribers receive any resulting session updates. |
+| `session/new` | Device → mux → agent | Subscribes the creator and delivers any updates that arrived before the session ID was known. |
+| `session/resume` | Device → mux, then mux → agent if needed | Restores an inactive session or joins a live one without changing its configuration. |
+| `session/update` | Agent → mux → subscribers | Delivers updates in order to authorized subscribers. Only the joining device receives its replay. |
+| `session/request_permission` | Agent → mux → eligible devices | Sends each eligible subscriber a separate request for the same decision. |
+| `$/cancel_request` | Either direction, from the original requester | Identifies the request on the sender's connection. If the agent withdraws a question, the mux withdraws every copy. |
+| `session/cancel` | Device → mux → agent | Interrupts the shared turn and invalidates its pending decisions. |
+| `session/close` | Device → mux | Ends the caller's subscription. Other devices stay attached. |
+
+### When request IDs change
+
+An RPC ID identifies a request on one connection, in the direction in which the request was sent. The mux can preserve the ID whenever it is free on the outgoing connection.
+
+- **One question, two devices.** The agent sends permission request 8. The mux can use 8 on both the laptop and phone connections. Either reply identifies the same decision. The connection tells the mux which device answered.
+- **Two calls, one agent.** The laptop and phone each send a different request with ID 7. If both calls are outstanding on the shared agent connection, they need distinct IDs there. The mux returns each reply to its caller with the original ID and type, even if the replies arrive out of order.
+
+A reconnect creates a new connection. A late reply from a previous connection cannot answer a new request, even if it has the same ID.
 
 [Explore the routing diagram](acp-mux/routing.html) to see requests, updates, permissions and late joins with example IDs.
 
@@ -90,13 +99,13 @@ sequenceDiagram
     A->>M: Prompt in S
     M->>C: session/prompt
     C->>M: Request permission 8
-    M->>A: Request 17
+    M->>A: Request 8
     A--xM: Disconnect
     Note over M,C: Request 8 remains open
     B->>M: Resume S
     M-->>B: Replay and current state, then resume result
-    M->>B: Request 42 for the same decision
-    B-->>M: Allow 42
+    M->>B: Request 8 for the same decision
+    B-->>M: Allow 8
     M-->>C: Selected option for 8
     A->>M: Reconnect and resume S
     M-->>A: Current state, no open permission
@@ -113,13 +122,13 @@ sequenceDiagram
     participant B as Phone
     participant C as Claude ACP
     C->>M: Request 8
-    M->>A: Request 17
-    M->>B: Request 42
-    B-->>M: Deny 42
+    M->>A: Request 8
+    M->>B: Request 8
+    B-->>M: Allow 8
     Note over M: Close decision 8
-    M-->>C: Denied once
-    M->>A: $/cancel_request for 17
-    A-->>M: Allow 17 already in transit
+    M-->>C: Allow 8 once
+    M->>A: $/cancel_request for 8
+    A-->>M: Deny 8 already in transit
     Note over M: Discard stale response
 ```
 
@@ -150,4 +159,53 @@ File, directory and Git operations use HTTP independently of agent activity. Enc
 | A device loses its connection or the relay restarts | The host keeps the agent running. Devices reconnect and resume their sessions. A client never automatically resends a prompt whose acceptance is unknown. |
 | The adapter exits | The host invalidates pending requests and reports interrupted work or unknown status. Restoring saved history cannot restore an outstanding callback. |
 
-[Implementation notes and testing strategy](acp-mux.implementation.md)
+## Testing strategy
+
+**Run the same scenario with two real Codette clients.** The fixture selects the transport. The scenario uses the same client API in every run. Separate end-to-end tests exercise the browser and the real Claude adapter.
+
+```mermaid
+flowchart TB
+    Test["Permission handoff scenario"] --> A["Codette client A"]
+    Test --> B["Codette client B"]
+    A --> F{"One fixture per run"}
+    B --> F
+    F --> D["In-memory channels"]
+    F --> R["Local relay · WS + HTTP"]
+    F --> E["Authenticated relay · E2EE"]
+    D --> M["Same host mux"]
+    R --> M
+    E --> M
+    M --> S["Scripted ACP agent"]
+    M --> C["Real Claude ACP adapter"]
+```
+
+| Level | Real components | Primary assertion |
+|---|---|---|
+| Mux unit | Mux, fake peers on both sides | Exact routing, ordering and cleanup under controlled interleavings |
+| Client integration | Two headless clients, mux, in-memory channels, scripted agent | Observable state and decisions converge without sockets or Claude |
+| Relay integration | Same clients and mux, real local server, WS and HTTP, scripted agent | Per-device delivery, disconnects, paths and caching |
+| Encrypted integration | Same fixture with enrollment, authentication and E2EE | No cross-channel delivery, no plaintext ACP content, encrypted file revalidation |
+| Adapter integration | Two clients, mux and Claude ACP over local stdio | Negotiation, live resume, permission and history behavior without a relay |
+| Full E2E | Headless clients, production relay, E2EE, host and real Claude ACP | Actual remote session continuity |
+| Browser E2E | Two isolated Playwright contexts, Svelte, production stack and real Claude ACP | User-visible handoff, reload, permission dismissal and files |
+
+### Acceptance cases
+
+| ID | Exercise | Pass condition |
+|---|---|---|
+| M1 | Two clients initialize and send the same RPC ID. Return replies in reverse order. | The agent sees distinct IDs. Each device receives only its own reply with its original ID. |
+| M2 | A prompts in S, B joins mid-stream, another session T is active. | Matching ordered transcript for S, no duplicated chunks, no traffic from T without a subscription. |
+| M3 | Disconnect A before B joins an outstanding permission. | B can answer without the original caller. Reconnected A sees no stale prompt. |
+| M4 | Use ID 8 on both device connections. Deliver conflicting answers in both orders, then cancel first. | The adapter receives only the first valid selection. Cancellation first authorizes nothing. |
+| M5 | Close one attachment, then all devices during generation. | No implicit cancel or close. Reattach to the same live session. |
+| M6 | Race a live chunk with resume, interrupt replay, test empty history and change the joiner's roots. | No silent gaps, false completion or changed workspace. Other subscribers remain correct. |
+| M7 | Stall a reader, reconnect with reused IDs, restart relay, then terminate the adapter separately. | Healthy clients progress, stale replies are ignored, adapter loss is surfaced. |
+| R1 | Route simultaneous replies and session updates over one host socket with two channels and an unrelated account. | Replies reach only the caller. Updates reach only authorized subscribers. |
+| R2 | Fetch a nested path containing spaces and Unicode, repeat with a validator, edit and fetch again. | Same bytes revalidate, edits are visible, encrypted paths stay opaque. Directory and Git reads still work. |
+| E1 | Start from the laptop browser, approve on the phone, reload both and inspect a changed file. | Both show the same completed work, no duplicate permission and current file contents. |
+
+The scripted agent makes timing and failures reproducible. Tests control when requests arrive and check both the public state of each client and the messages the agent receives. M1–M7 cover the mux and client behavior. R1 and R2 require real servers. Browser tests use separate device contexts.
+
+Real-agent tests exercise joining, handoff, conflicting replies and detachment (M2–M5) as well as the complete browser scenario (E1). A real permission request must come from the agent. A skipped run does not establish compatibility.
+
+[Implementation notes](acp-mux.implementation.md) include the test fixture, migration steps and replay alternatives.
