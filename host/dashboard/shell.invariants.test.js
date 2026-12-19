@@ -98,12 +98,17 @@ test('S4: once dir is null, later commands stay null until a cd that does not de
   await forAll(
     (R) => ({ c: R.list(step, 1, 8).join(R.pick(['; ', ' && ', '\n'])), start: R.pick(['/r', null]) }),
     ({ c, start }) => {
-      let unknown = false;
+      let unknown = false, reset;
       for (const cmd of parseShell(c, start).commands) {
-        if (unknown) assert.equal(cmd.dir, null, `${cmd.argv.join(' ')} after unknown`);
+        if (reset !== undefined) assert.equal(cmd.dir, reset, `${cmd.argv.join(' ')} after cd`);
+        else if (unknown) assert.equal(cmd.dir, null, `${cmd.argv.join(' ')} after unknown`);
+        reset = undefined;
         if (cmd.dir === null) unknown = true;
         const t = cmd.argv[1];
-        if (cmd.argv[0] === 'cd' && (t === undefined || t === '~' || t.startsWith('~/') || t.startsWith('/'))) unknown = false;
+        if (cmd.argv[0] === 'cd' && (t === undefined || t === '~' || t.startsWith('~/') || t.startsWith('/'))) {
+          unknown = false;
+          reset = t ?? '~';
+        }
       }
     },
     { runs: 500 },
@@ -149,18 +154,41 @@ test('S5: replacing a single-quoted argument or heredoc body changes nothing els
 
 // ---- skipped ----
 
-const UNSUPPORTED = ['echo $(x)', 'A `x`', 'x=1', 'g() { A; }', 'echo $(cd /x; A)'];
+const UNSUPPORTED = ['echo $(Q)', 'A `Q`', 'x=1', 'g() { Q; }', 'echo $(cd /x; Q)', 'Q=1'];
 
 test('skipped: lines built only from supported constructs skip nothing', async () => {
   await forAll(lineWithB, (c) => assert.equal(parseShell(c, '/r').skipped, 0, JSON.stringify(c)), { runs: 500 });
 });
 
-test('skipped: adding an unsupported part makes skipped at least 1', async () => {
+test('unsupported part: no Command from it, and skipped at least 1', async () => {
   await forAll(
     (R) => ({ c: lineWithB(R), u: R.pick(UNSUPPORTED), front: R.bool() }),
     ({ c, u, front }) => {
       const line = front ? `${u}; ${c}` : `${c}; ${u}`;
-      assert.ok(parseShell(line, '/r').skipped >= 1, JSON.stringify(line));
+      const out = parseShell(line, '/r');
+      assert.ok(out.skipped >= 1, JSON.stringify(line));
+      assert.ok(!out.commands.some((x) => x.argv[0] === 'Q'), JSON.stringify(line));
+    },
+    { runs: 300 },
+  );
+});
+
+// ---- argv and redirects (contract "Shell parser": quotes removed from argv and target) ----
+
+const QUOTE = [(w) => w, (w) => `'${w}'`, (w) => `"${w}"`, (w) => `${w[0]}'${w.slice(1)}'`];
+test('argv and redirects: quotes removed; redirect ops and targets kept in order', async () => {
+  await forAll(
+    (R) => ({
+      words: R.list((r) => [r.pick(['a', 'x y', 'f.g', '-n']), r.int(QUOTE.length)], 0, 3),
+      redirs: R.list((r) => [r.pick(['>', '>>', '<']), r.pick(['f', 'g h', 'a/b']), r.int(QUOTE.length)], 0, 2),
+    }),
+    ({ words, redirs }) => {
+      const q = (w, k) => (w.includes(' ') && k === 0 ? `'${w}'` : QUOTE[k](w));
+      const line = ['A', ...words.map(([w, k]) => q(w, k)), ...redirs.map(([op, t, k]) => `${op} ${q(t, k)}`)].join(' ');
+      const [cmd, ...rest] = parseShell(line, '/r').commands;
+      assert.equal(rest.length, 0);
+      assert.deepEqual(cmd.argv, ['A', ...words.map(([w]) => w)]);
+      assert.deepEqual(cmd.redirects, redirs.map(([op, target]) => ({ op, target })));
     },
     { runs: 300 },
   );

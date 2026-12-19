@@ -47,7 +47,7 @@
               <ul>
                 {#each dirs as d (d.dir)}
                   <li title={d.list}>
-                    <span class="dir-when">{#if d.lastAt}<RelTime ts={d.lastAt} {now} />{/if}</span>
+                    <span class="dir-when">{#if d.lastAt != null}<RelTime ts={d.lastAt} {now} />{/if}</span>
                     <code class="dpath"><span class="lpath"><bdi>{d.dir ?? '(unresolved)'}</bdi></span></code>
                     <span class="ev">{plural(d.count, 'file')} · {d.ops}</span>
                   </li>

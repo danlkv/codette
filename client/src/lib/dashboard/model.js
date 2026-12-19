@@ -309,13 +309,14 @@ export function dirGroups(s) {
   const m = new Map();
   for (const f of modifiedFiles(s)) {
     const d = f.path ? parentDir(f.path) : null;
-    const e = m.get(d) ?? m.set(d, { files: [], lastAt: 0 }).get(d);
-    e.files.push(f); e.lastAt = Math.max(e.lastAt, f.timestamp ?? 0);
+    const e = m.get(d) ?? m.set(d, { files: [], lastAt: null }).get(d);
+    e.files.push(f);
+    if (f.timestamp != null) e.lastAt = e.lastAt == null ? f.timestamp : Math.max(e.lastAt, f.timestamp);
   }
   const order = new Map((s.dirs ?? []).map((d, i) => [d.dir, { i, lastAt: d.lastAt }]));
   return [...m].map(([dir, e]) => ({
     dir,
-    lastAt: order.get(dir)?.lastAt ?? (e.lastAt || null),
+    lastAt: order.get(dir)?.lastAt ?? e.lastAt,
     count: new Set(e.files.map(target)).size,
     ops: [...new Set(e.files.map(f => OP_MARK[f.operation]))].join(''),
     list: e.files.map(f => `${OP_MARK[f.operation]} ${target(f)}`).join('\n'),

@@ -158,16 +158,16 @@ test('F3: status rows assign at most one push each; dry runs stay dry_run; repor
   );
 });
 
-test('F3: one status row matching several pushes sets none of them', async () => {
+test('F3: a status row whose ref names several pushes of the call sets none of them', async () => {
   await forAll(
-    (R) => ({ n: R.range(2, 3), row: R.pick(ROWS.filter((r) => r.includes('b -> b'))) }),
-    ({ n, row }) => {
-      const cmd = Array(n).fill('git push o b').join('; ');
-      const found = pushes.analyze(items(sh('c', cmd), result('c', row)), HOME);
-      assert.equal(found.length, n);
-      for (const f of found) assert.equal(f.evidence, 'inferred');
+    (R) => ({ specs: R.list((r) => r.pick(['b', 'c', 'x:b', '+y:b', 'c:c']), 1, 4), name: R.pick(['b', 'c']) }),
+    ({ specs, name }) => {
+      const found = pushes.analyze(items(sh('c', `git push o ${specs.join(' ')}`), result('c', `   abc..def  ${name} -> ${name}`)), HOME);
+      const named = found.filter((f) => f.branch === name);
+      if (named.length >= 2) for (const f of named) assert.equal(f.evidence, 'inferred', JSON.stringify(f));
+      if (named.length === 1) assert.equal(named[0].status, 'succeeded');
     },
-    { runs: 20 },
+    { runs: 300 },
   );
 });
 
@@ -207,5 +207,107 @@ test('F4: unique task ids; endedAt null iff endReason null; later end events cha
       for (const f of ended) assert.deepEqual(again.find((g) => g.taskId === f.taskId), f);
     },
     { runs: 500 },
+  );
+});
+
+// ---- file-finding rules without a table (spec "Filter practices", "Shell parsing") ----
+
+test('files: evidence follows the source (file tool declared, result reported, shell inferred or unresolved)', async () => {
+  await forAll((R) => sequence(R, 10), (seq) => {
+    const xs = items(...seq);
+    for (const f of files.analyze(xs, HOME)) {
+      const it = xs[f.line - 1];
+      const want = it.kind === 'tool_result' ? 'reported' : it.op.type === 'file' ? 'declared' : f.path ? 'inferred' : 'unresolved';
+      assert.equal(f.evidence, want, JSON.stringify(f));
+    }
+  }, { runs: 400 });
+});
+
+test('files: redirects and tee to /dev/ give no finding', async () => {
+  await forAll(
+    (R) => R.list((r) => r.pick([
+      () => `echo x ${r.pick(['>', '>>'])} /dev/${r.pick(['null', 'stderr', 'x/y'])}`,
+      () => `A | tee /dev/${r.pick(['null', 'tty'])}`,
+      () => fileCmd(r).replace('/dev/null', 'f'),
+    ])(), 1, 4).join('; '),
+    (cmd) => {
+      for (const f of files.analyze(items(sh('c', cmd)), HOME)) assert.ok(!f.path?.startsWith('/dev/'), JSON.stringify(f));
+    },
+    { runs: 300 },
+  );
+});
+
+test('files: an option the parser does not know gives no finding for that command', async () => {
+  await forAll(
+    (R) => ({ cmd: R.pick(['cat', 'grep p', "sed -e 's/x/y/'", "sed -i 's/x/y/'", 'tee', 'rm']), at: R.int(2), e: R.pick(['f', '/f', 'a/f']), opt: R.pick(['--zz', '-K']) }),
+    ({ cmd, at, e, opt }) => {
+      const [name, ...rest] = cmd.split(' ');
+      const args = at === 0 ? [name, opt, ...rest, e] : [name, ...rest, opt, e];
+      assert.deepEqual(files.analyze(items(sh('c', args.join(' '))), HOME), []);
+    },
+    { runs: 100 },
+  );
+});
+
+test('files: an unknown directory keeps every finding, with a path only for absolute or ~ expressions', async () => {
+  await forAll((R) => fileCmd(R), (cmd) => {
+    const known = files.analyze(items(sh('c', cmd)), HOME);
+    const unknown = files.analyze(items(sh('c', `source x; ${cmd}`)), HOME);
+    const key = (f) => JSON.stringify([f.expression, f.operation]);
+    assert.deepEqual(unknown.map(key).sort(), known.map(key).sort());
+    for (const f of unknown) {
+      if (f.path !== null) assert.ok(/^(\/|~)/.test(f.expression), JSON.stringify(f));
+      assert.equal(f.dir, null);
+    }
+  }, { runs: 300 });
+});
+
+// ---- task rules (contract "Filters": tasks) ----
+
+test('tasks: each task comes from a task or background shell call whose result reported its id', async () => {
+  await forAll(
+    (R) => Array.from({ length: R.range(1, 12) }, (_, i) => R.bool(0.2) ? [sh(`c${i}`, 'x'), result(`c${i}`, '', { taskId: R.pick(IDS) })] : taskStep(R, i)).flat(),
+    (seq) => {
+      const xs = items(...seq);
+      const found = tasks.analyze(xs, HOME);
+      for (const f of found) {
+        const callItem = xs[f.line - 1];
+        assert.equal(callItem.kind, 'tool_call');
+        const { op } = callItem;
+        const want = op.type === 'task' ? { kind: op.kind, label: op.label } : op.type === 'shell' && op.background ? { kind: 'bash', label: op.command } : null;
+        assert.ok(want, `task from ${JSON.stringify(op)}`);
+        assert.deepEqual({ kind: f.kind, label: f.label }, want);
+        assert.equal(f.startedAt, callItem.timestamp);
+        assert.equal(f.timestamp, callItem.timestamp);
+        assert.ok(xs.some((x) => x.kind === 'tool_result' && x.callId === callItem.callId && x.taskId === f.taskId));
+      }
+      for (const r of xs.filter((x) => x.kind === 'tool_result' && x.taskId)) {
+        const c = xs.find((x) => x.kind === 'tool_call' && x.callId === r.callId);
+        if (c && (c.op.type === 'task' || (c.op.type === 'shell' && c.op.background))) assert.ok(found.some((f) => f.taskId === r.taskId), r.taskId);
+      }
+    },
+    { runs: 400 },
+  );
+});
+
+test('tasks: ended by the first later stop (stopped) or notification with a status (its status)', async () => {
+  await forAll(
+    (R) => Array.from({ length: R.range(1, 12) }, (_, i) => taskStep(R, i)).flat(),
+    (seq) => {
+      const xs = items(...seq);
+      for (const f of tasks.analyze(xs, HOME)) {
+        const startAt = xs.findIndex((x) => x.kind === 'tool_result' && x.taskId === f.taskId
+          && xs[f.line - 1].callId === x.callId);
+        const endItem = xs.slice(startAt + 1).find((x) => (x.kind === 'tool_call' && x.op.type === 'stop_task' && x.op.taskId === f.taskId)
+          || (x.notification?.taskId === f.taskId && x.notification.status));
+        if (!endItem) {
+          assert.deepEqual([f.endedAt, f.endReason], [null, null]);
+        } else {
+          assert.equal(f.endedAt, endItem.timestamp);
+          assert.equal(f.endReason, endItem.kind === 'tool_call' ? 'stopped' : endItem.notification.status);
+        }
+      }
+    },
+    { runs: 400 },
   );
 });

@@ -12,6 +12,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -24,7 +25,9 @@ import { deriveKey, encrypt, decrypt } from '../../shared/crypto.js';
 import { forAll } from '../../host/dashboard/prop.test.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const PORT = 3700 + Math.floor(Math.random() * 500);
+const PORT = await new Promise((resolve) => {
+  const s = createServer().listen(0, () => { const { port } = s.address(); s.close(() => resolve(port)); });
+});
 const BASE = `http://localhost:${PORT}`;
 const USERNAME = 'u';
 const ROUTES = ['/api/session_summaries', '/api/harness_status'];

@@ -131,7 +131,7 @@
             <span class="kind">{TASK_KIND[t.kind] ?? t.kind}</span>
             <span class="label" title={t.label}>{t.label}</span>
             <span class="chat" title={titles.get(t.chatId)}>{titles.get(t.chatId)}</span>
-            {#if t.startedAt}<RelTime ts={t.startedAt} {now} />{/if}
+            {#if t.startedAt != null}<RelTime ts={t.startedAt} {now} />{/if}
           </button>
         {/each}
       </section>

@@ -108,18 +108,6 @@ test('R3: every item source.raw is exactly line source.line of the input', async
   }, { runs: 300 });
 });
 
-test('fix: a user message whose text starts with [Request interrupted is meta', async () => {
-  await forAll(
-    (R) => ({ suffix: R.str(['a', ' ', ']', '<', 'x', 'é'], 8), block: R.bool() }),
-    ({ suffix, block }) => {
-      const t = '[Request interrupted' + suffix;
-      const [it] = claude.read(user(block ? [text(t)] : t));
-      assert.equal(it.kind, 'message');
-      assert.equal(it.meta, true);
-    },
-  );
-});
-
 test('fix: a content block whose text is not a string is read as empty text', async () => {
   await forAll(
     (R) => ({ v: R.pick([5, null, true, [], ['a'], { a: 1 }]), assistantSide: R.bool() }),
@@ -130,5 +118,81 @@ test('fix: a content block whose text is not a string is read as empty text', as
       assert.equal(it.text, '');
     },
     { runs: 30 },
+  );
+});
+
+// ---- reader rules without a table (contract "Readers", "Decisions", "Fixes after review") ----
+
+test('blank lines give no items', async () => {
+  await forAll(textGen, (s) => {
+    for (const it of claude.read(s)) assert.notEqual(it.source.raw.trim(), '', `item from blank line ${it.source.line}`);
+  }, { runs: 300 });
+});
+
+const META_TEXTS = ['a', 'b <', '<x>', '<task-notification>', '[Request interrupted', '[Request', ' <x>', ''];
+test('meta: isMeta on any item; for user messages also a < or [Request interrupted prefix', async () => {
+  await forAll(
+    (R) => ({ t: R.pick(META_TEXTS) + R.str(['a', '>', ' '], 3), isMeta: R.bool(), side: R.pick(['user', 'userBlock', 'assistant', 'result', 'other']) }),
+    ({ t, isMeta, side }) => {
+      const o = isMeta ? { isMeta: true } : {};
+      const line = {
+        user: () => user(t, o), userBlock: () => user([text(t)], o), assistant: () => assistant([text(t)], o),
+        result: () => toolResult('c', t, o), other: () => JSON.stringify({ type: 'attachment', ...o }),
+      }[side]();
+      const [it] = claude.read(line);
+      const userMsg = side === 'user' || side === 'userBlock';
+      const want = isMeta || (userMsg && (t.startsWith('<') || t.startsWith('[Request interrupted')));
+      assert.equal(it.meta, want);
+    },
+    { runs: 400 },
+  );
+});
+
+test('notification: task-id, status (or expired Monitor event); user messages and enqueued only', async () => {
+  await forAll(
+    (R) => ({
+      id: R.str(['a', 'b', '1'], 3, 1),
+      status: R.pick([null, 'completed', 'failed']),
+      event: R.pick([null, '[Monitor expired x]', 'x [Monitor expired', 'y']),
+      where: R.pick(['user', 'enqueue', 'remove', 'assistant']),
+    }),
+    ({ id, status, event, where }) => {
+      const body = `<task-id>${id}</task-id>${status ? `<status>${status}</status>` : ''}${event ? `<event>${event}</event>` : ''}`;
+      const t = `<task-notification>${body}</task-notification>`;
+      const line = { user: () => user(t), enqueue: () => queueOp('enqueue', t), remove: () => queueOp('remove', t), assistant: () => assistant([text(t)]) }[where]();
+      const [it] = claude.read(line);
+      if (where === 'user' || where === 'enqueue') {
+        const want = status ?? (event?.startsWith('[Monitor expired') ? 'expired' : null);
+        assert.deepEqual(it.notification, { taskId: id, status: want });
+        if (where === 'user') assert.equal(it.meta, true);
+      } else {
+        assert.ok(!it.notification);
+      }
+    },
+    { runs: 300 },
+  );
+});
+
+const FORMS = [(id) => `(task ${id})`, (id) => `with ID: ${id}`, (id) => `agentId: ${id}`];
+test('tool_result: output joins text blocks; taskId from Claude forms unless completed; changedFiles', async () => {
+  await forAll(
+    (R) => ({
+      parts: R.list((r) => r.str(['a', ' ', '.', 'x'], 4), 1, 3),
+      form: R.int(FORMS.length + 1),
+      id: R.str(['a', 'b', '1', '_'], 4, 1),
+      completed: R.bool(0.3),
+      files: R.bool() ? R.list((r) => r.pick(['/r/f', '/x/g', '/h/a']), 0, 3) : null,
+      asBlocks: R.bool(),
+    }),
+    ({ parts, form, id, completed, files, asBlocks }) => {
+      if (form < FORMS.length) parts = [...parts.slice(0, -1), `${parts.at(-1)} ${FORMS[form](id)}`];
+      const tur = { ...(completed ? { status: 'completed' } : {}), ...(files ? { bashEditDiff: { files: files.map((filePath) => ({ filePath })) } } : {}) };
+      const content = asBlocks ? parts.map((p) => text(p)) : parts.join('\n');
+      const [it] = claude.read(user([{ type: 'tool_result', tool_use_id: 'c', content, is_error: false }], { toolUseResult: tur }));
+      assert.equal(it.output, parts.join('\n'));
+      assert.equal(it.taskId, form < FORMS.length && !completed ? id : null);
+      assert.deepEqual(it.changedFiles, files);
+    },
+    { runs: 400 },
   );
 });

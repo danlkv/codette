@@ -75,8 +75,9 @@ const PROJECT = { s0: 'p', s1: 'p', s2: 'p', s3: 'q', s4: 'q' };
 
 /** Session JSONL: one timestamped prompt first, then a few generated events. */
 function sessionText(R) {
-  const t = () => R.int(96) * HOUR + R.int(HOUR);
-  const lines = [user(R.pick(['a', 'b', 'c']), { t: t(), cwd: R.pick(['/r', '/x']) })];
+  const t = () => R.int(96) * HOUR + (R.bool(0.3) ? 0 : R.int(HOUR));  // whole hours hit query boundaries
+  const first = R.bool(0.3) ? R.pick([24, 48, 72]) * HOUR : t();
+  const lines = [user(R.pick(['a', 'b', 'c']), { t: first, cwd: R.pick(['/r', '/x']) })];
   for (let i = R.int(5); i > 0; i--) {
     lines.push(R.pick([
       () => user(R.pick(['a', 'b', '<x>']), { t: t() }),
@@ -90,6 +91,8 @@ function sessionText(R) {
   }
   return jsonl(...lines);
 }
+
+const sessionTextFixed = jsonl(user('a', { t: HOUR }));
 
 /** Fresh summaries of the model state, selected as the contract says. */
 function expected(state, { since, until, ids = [] } = {}) {
@@ -117,7 +120,8 @@ async function write(root, id, text, mtimeSec) {
 const newIndex = (root) => createIndex({ projectsDir: root, home: '/h', now: () => NOW });
 
 const query = (R) => ({
-  since: R.pick([0, 24 * HOUR, 48 * HOUR, 200 * HOUR]),
+  ...(R.bool(0.9) ? { since: R.pick([0, 24 * HOUR, 48 * HOUR, 200 * HOUR]) } : {}),
+  ...(R.bool(0.4) ? { until: R.pick([24 * HOUR, 48 * HOUR, 72 * HOUR]) } : {}),
   ids: R.list((r) => r.pick([...IDS, 'zz']), 0, 2),
 });
 
@@ -127,6 +131,7 @@ function ops(R) {
     () => ({ op: 'write', id: R.pick(IDS), text: sessionText(R) }),
     () => ({ op: 'write', id: R.pick(IDS), text: sessionText(R) }),
     () => ({ op: 'delete', id: R.pick(IDS) }),
+    () => ({ op: 'other', name: R.pick(['p/x.txt', 'p/x.jsonl.bak', 'q/sub/s9.jsonl', 's9.jsonl']) }),
     () => ({ op: 'call', mode: R.pick(['cold', 'warm', 'concurrent']), q: query(R), q2: query(R) }),
   ])());
 }
@@ -141,7 +146,11 @@ test('I1: summaries equal fresh summaries for any file/call sequence (cold, warm
       let clock = 1000;
       const warm = newIndex(root);
       for (const s of [...seq, { op: 'call', mode: 'warm', q: { since: 0 } }]) {
-        if (s.op === 'write') {
+        if (s.op === 'other') {
+          const q = path.join(root, s.name);
+          await fsp.mkdir(path.dirname(q), { recursive: true });
+          await fsp.writeFile(q, sessionTextFixed);
+        } else if (s.op === 'write') {
           await write(root, s.id, s.text, ++clock);
           state.set(s.id, { text: s.text });
         } else if (s.op === 'delete') {
