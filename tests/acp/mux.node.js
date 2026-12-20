@@ -392,3 +392,29 @@ test('a device sees only permitted directories and cannot replace the host promp
   await assert.rejects(limited.options({ cwd: other }), /unavailable/);
   assert.equal(starts.length, 2);
 });
+
+test('host defaults fill only the config options a device leaves unset', async (t) => {
+  const starts = [];
+  const upstream = agent()
+    .onRequest('initialize', () => ({ ...initialize, capabilities: { session: {} } }))
+    .onRequest('session/new', ({ params }) => {
+      starts.push(params.configOptions);
+      return { sessionId: String(starts.length) };
+    });
+  const mux = new AcpMultiplexer(upstream, { cwd });
+  t.after(() => mux.close());
+  await mux.start();
+  const option = (configId, value) => ({ configId, type: 'id', value });
+  const connect = (configDefaults) => new CodetteClient(mux.device({ configDefaults }), { cwd }).start();
+  const both = await connect({ mode: 'a', model: 'b' });
+  await both.create();
+  await both.create({ configOptions: [option('model', 'c')] });
+  await (await connect({ mode: undefined, model: 'b' })).create();
+  await (await connect()).create();
+  assert.deepEqual(starts, [
+    [option('mode', 'a'), option('model', 'b')],
+    [option('model', 'c'), option('mode', 'a')],
+    [option('model', 'b')],
+    undefined,
+  ]);
+});

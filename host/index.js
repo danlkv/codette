@@ -55,6 +55,7 @@ function parseCliFlags() {
         port: { type: 'string' },
         socket: { type: 'string' },
         agent: { type: 'string' },
+        model: { type: 'string' },
         version: { type: 'boolean', short: 'v' },
         help: { type: 'boolean', short: 'h' },
       },
@@ -99,6 +100,7 @@ Options:
   --port <number>       Web port (default 3000, 0 selects a free port)
   --socket <name>       Name the local socket (default: current workspace)
   --agent <name>        ACP chat agent: claude (default), codex or demo
+  --model <name>        Default model for new sessions of that agent (e.g. opus)
   -s, --server <url>    Server WebSocket URL
   -u, --username <name> Username shown in chat
   -p, --password <pass> Password for web login
@@ -799,7 +801,7 @@ async function handleServerMessage(data) {
           extraArgs.push('--append-system-prompt', makeInlineFilePrompt(cwd));
         if (settings.htmlRender !== false)
           extraArgs.push('--append-system-prompt', HTML_RENDER_PROMPT);
-        const session = startSession(extraArgs, null, cwd, { model: settings.model });
+        const session = startSession(extraArgs, null, cwd, { model: settings.model ?? _cli.model });
         // Defer echo until system.init provides the real sessionId
         session.pendingEcho = echoLine;
         setImmediate(() => {

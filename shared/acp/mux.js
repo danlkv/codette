@@ -84,7 +84,9 @@ export class AcpMultiplexer {
 
   // A binding for one authenticated device. Connect a stream or use the
   // SDK's in-memory client.connect(binding) in integration tests.
-  device({ allowed = (cwd) => cwd === this.#cwd, savedCwd = () => null, permissionMode } = {}) {
+  // configDefaults maps a config option ID to the value a new session starts
+  // with when the device does not choose one.
+  device({ allowed = (cwd) => cwd === this.#cwd, savedCwd = () => null, configDefaults = {} } = {}) {
     const directory = (params) => {
       const { cwd, sessionId } = params;
       const known = sessionId && (this.cwdFor(sessionId) ?? savedCwd(sessionId));
@@ -138,8 +140,9 @@ export class AcpMultiplexer {
       .onRequest('session/new', ({ params }) => {
         const cwd = directory({ ...params, sessionId: undefined });
         const configOptions = [...(params.configOptions ?? [])];
-        if (permissionMode && !configOptions.some((o) => o.configId === 'mode'))
-          configOptions.push({ configId: 'mode', type: 'id', value: permissionMode });
+        for (const [configId, value] of Object.entries(configDefaults))
+          if (value && !configOptions.some((o) => o.configId === configId))
+            configOptions.push({ configId, type: 'id', value });
         const request = { cwd, ...(configOptions.length && { configOptions }) };
         const prompts = [];
         if (params._meta?.['codette/inlineFiles']) prompts.push(makeInlineFilePrompt(cwd));

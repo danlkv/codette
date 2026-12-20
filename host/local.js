@@ -47,7 +47,7 @@ async function route(stream, fallback) {
 }
 
 export async function startLocalServices(options, loadNames, saveName, account) {
-  const { local, socket, agent = 'claude', web, port = '3000', permissionMode } = options;
+  const { local, socket, agent = 'claude', web, port = '3000', permissionMode, model } = options;
   const agents = agent === 'demo' ? ['demo'] : agent === 'codex' ? ['codex', 'claude'] : ['claude', 'codex'];
   if (!agents.includes(agent)) throw new Error('Choose --agent claude, codex or demo');
   if (!/^\d+$/.test(port) || Number(port) > 65535) throw new Error('Expected --port between 0 and 65535');
@@ -100,7 +100,10 @@ export async function startLocalServices(options, loadNames, saveName, account) 
       const peer = mux
         .device({
           allowed,
-          permissionMode: id === 'claude' ? permissionMode : undefined,
+          configDefaults: {
+            mode: id === 'claude' ? permissionMode : undefined,
+            model: id === agent ? model : undefined,
+          },
           savedCwd: (sessionId) =>
             !account?.active(sessionId) && history.find(sessionId)?.agentId === id && history.find(sessionId).cwd,
         })
