@@ -11,6 +11,7 @@
     summary: msg.summary ?? null,
     input: msg.input ?? null,
     id: msg.toolId ?? null,
+    shell: msg.shell,
     result: msg.result ?? null,
   });
 </script>
@@ -28,10 +29,22 @@
 <div class="perm" class:resolved={msg.resolved}>
   <ToolBlock {tool} running={false} {onOpenFile} badge={permBadge} />
 
+  {#if !msg.resolved && msg.description}
+    <p class="desc">{msg.description}</p>
+  {/if}
   {#if !msg.resolved && onRespond}
     <div class="actions">
-      <button class="btn allow" onclick={() => onRespond(msg.toolUseId, true)}>Allow</button>
-      <button class="btn deny" onclick={() => onRespond(msg.toolUseId, false, { message: 'denied by user' })}>Deny</button>
+      {#if msg.options?.length}
+        <!-- ACP: the agent chooses which options to offer. -->
+        {#each msg.options as option (option.optionId)}
+          {@const allow = option.kind?.startsWith('allow')}
+          <button class="btn" class:allow class:deny={!allow}
+            onclick={() => onRespond(msg.toolUseId, allow, { optionId: option.optionId })}>{option.name}</button>
+        {/each}
+      {:else}
+        <button class="btn allow" onclick={() => onRespond(msg.toolUseId, true)}>Allow</button>
+        <button class="btn deny" onclick={() => onRespond(msg.toolUseId, false, { message: 'denied by user' })}>Deny</button>
+      {/if}
     </div>
   {/if}
 </div>
@@ -64,6 +77,11 @@
   .tag.allowed { background: #14532d; color: #86efac; }
   .tag.denied  { background: #7f1d1d; color: #fca5a5; }
 
+  .desc {
+    margin: 0; padding: 6px 12px;
+    border-top: 1px solid var(--border);
+    font-size: .8rem; color: var(--text-muted);
+  }
   .actions {
     display: flex; gap: 8px;
     padding: 8px 12px;

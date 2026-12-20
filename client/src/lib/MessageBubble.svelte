@@ -2,10 +2,10 @@
 <!-- Copyright 2026 Danylo Lykov -->
 
 <script>
-  import { renderMd } from '../utils/markdown.js';
+  import { messageBlocks, fileSpec } from '../utils/markdown.js';
   import { mermaidRender } from '../utils/mermaid-action.js';
-  import { sourceFileRender } from '../utils/sourcefile-action.js';
-  import { htmlRenderAction } from '../utils/htmlrender-action.js';
+  import InlineFile from './InlineFile.svelte';
+  import HtmlRender from './HtmlRender.svelte';
   import { syntaxHighlight } from '../utils/syntax-highlight-action.js';
   import { fmtTime } from '../utils/time.js';
   import { effectiveSyntaxTheme } from '../store.js';
@@ -14,11 +14,15 @@
   import TodoBlock from './TodoBlock.svelte';
   import PermissionBlock from './PermissionBlock.svelte';
   import PlanBlock from './PlanBlock.svelte';
-  let { msg, isStreaming = false, sessionId = null, token = null, onOpenFile = null, onRespond = null } = $props();
+  import PendingRequest from './PendingRequest.svelte';
+  let { msg, agentLabel, isStreaming = false, sessionId = null, token = null, onOpenFile = null, onRespond = null } = $props();
+  // Transcript updates can replace msg objects even for unchanged messages.
+  const text = $derived(msg.role === 'assistant' ? msg.text : '');
+  const blocks = $derived(messageBlocks(text));
 </script>
 
 {#if msg.role === 'system'}
-  <p class="sys">{msg.text}</p>
+  <p class="sys">{msg.text}{#if msg.action} <button class="sys-action" onclick={msg.action.run}>{msg.action.label}</button>{/if}</p>
 
 {:else if msg.role === 'tool'}
   {#if msg.kind === 'todo'}
@@ -27,6 +31,8 @@
     <QuestionBlock {msg} onRespond={msg.toolUseId ? onRespond : null} />
   {:else if msg.kind === 'plan'}
     <PlanBlock {msg} onRespond={msg.toolUseId ? onRespond : null} {onOpenFile} />
+  {:else if msg.kind === 'form'}
+    <PendingRequest {msg} {onRespond} />
   {:else if msg.kind === 'permission'}
     <PermissionBlock {msg} {onRespond} {onOpenFile} />
   {:else if msg.toolUseId && (!msg.resolved || msg.decision === 'denied')}
@@ -40,13 +46,40 @@
 
 {:else}
   <div class="row {msg.role}">
-    <span class="label">{msg.role === 'user' ? 'you' : 'claude'}{#if msg.ts}<span class="msg-time">{fmtTime(msg.ts)}</span>{/if}</span>
+    <span class="label">{msg.role === 'user' ? 'you' : agentLabel}{#if msg.commentary}<span class="msg-time">Commentary</span>{/if}{#if msg.ts}<span class="msg-time">{fmtTime(msg.ts)}</span>{/if}</span>
     <div class="body">
       {#if msg.role === 'user'}
         <p class="user-text">{msg.text}</p>
       {:else}
-        <div class="prose" use:mermaidRender={msg.text} use:sourceFileRender={{ text: msg.text, sessionId, token, onOpenFile, messageTime: msg.ts ?? null }} use:htmlRenderAction={msg.text} use:syntaxHighlight={{ theme: $effectiveSyntaxTheme, streaming: isStreaming }}>
-          {@html renderMd(msg.text)}{#if isStreaming}<span class="cur">▌</span>{/if}
+        <div class="prose">
+          {#each blocks as block, index (index)}
+            {#if block.kind === 'prose'}
+              <div use:syntaxHighlight={{ theme: $effectiveSyntaxTheme, streaming: isStreaming, html: block.html }}>
+                {@html block.html}
+              </div>
+            {:else if block.kind === 'pending'}
+              {#if isStreaming}
+                <span class="pending-block">{block.lang}…</span>
+              {:else}
+                <pre><code>{block.text}</code></pre>
+              {/if}
+            {:else}
+              {#key block.text}
+                {#if block.kind === 'sourcefile'}
+                  {@const file = fileSpec(block.text)}
+                  {#if file.path}
+                    <InlineFile {...file} {sessionId} {token} messageTime={msg.ts ?? null}
+                      onOpenFile={onOpenFile ? () => onOpenFile(file.path) : null} />
+                  {/if}
+                {:else if block.kind === 'htmlrender'}
+                  <HtmlRender html={block.text} />
+                {:else if block.kind === 'mermaid'}
+                  <div use:mermaidRender><div class="mermaid">{block.text}</div></div>
+                {/if}
+              {/key}
+            {/if}
+          {/each}
+          {#if isStreaming}<span class="cur">▌</span>{/if}
         </div>
       {/if}
     </div>
@@ -57,6 +90,11 @@
   .sys {
     text-align: center; color: var(--text-dim);
     font-size: .78rem; font-style: italic; margin: 2px 0;
+  }
+  .sys-action {
+    font: inherit; font-style: normal; color: var(--accent-light, var(--accent));
+    background: none; border: 1px solid var(--border); border-radius: 5px;
+    padding: 0 8px; margin-left: 6px; cursor: pointer;
   }
 
   .tool-row {

@@ -97,10 +97,10 @@ export function deriveAuthKey(password, username) {
  * Encrypt a string with an AES-GCM key.
  * @returns {{ nonce: string, ciphertext: string }}  both base64
  */
-export async function encrypt(key, plaintext) {
+export async function encrypt(key, plaintext, context = '') {
   const c = await cry();
   const iv = c.getRandomValues(new Uint8Array(12));
-  const ct = await c.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(plaintext));
+  const ct = await c.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(context) }, key, enc.encode(plaintext));
   return { nonce: b64e(iv), ciphertext: b64e(ct) };
 }
 
@@ -108,10 +108,10 @@ export async function encrypt(key, plaintext) {
  * Decrypt a base64 nonce + ciphertext pair.
  * @returns {string}
  */
-export async function decrypt(key, nonce, ciphertext) {
+export async function decrypt(key, nonce, ciphertext, context = '') {
   const c = await cry();
   const pt = await c.subtle.decrypt(
-    { name: 'AES-GCM', iv: b64d(nonce) },
+    { name: 'AES-GCM', iv: b64d(nonce), additionalData: enc.encode(context) },
     key,
     b64d(ciphertext),
   );

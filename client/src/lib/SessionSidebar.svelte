@@ -5,7 +5,6 @@
   import { agentName, legacyAgents } from './agents.js';
   import { fmtAge } from '../utils/time.js';
   import { getSettings, saveSettings } from '../utils/storage.js';
-  import { setSessionName } from '../utils/api.js';
   import FileExplorer from './FileExplorer.svelte';
   import GitLog from './GitLog.svelte';
 
@@ -21,6 +20,7 @@
     onSelect,
     onDelete,
     onNewSession,
+    onRename,
     onAgentCtl,
     onFileOpen,
     onDiffOpen,
@@ -104,9 +104,7 @@
   async function saveMenuName(id) {
     const v = menuName.trim();
     menuId = null;
-    // Encrypts `{name}` under the active e2e key when present, so the
-    // session-name payload never travels plaintext through the relay.
-    await setSessionName(id, v || null, token);
+    await onRename?.(id, v || null);
   }
 
   function menuNameKeydown(e, id) {
@@ -180,9 +178,11 @@
                   <button class="menu-btn" onclick={(e) => interrupt(e, s.id)}>⊘ interrupt</button>
                   <button class="menu-btn warn" onclick={(e) => stop(e, s.id)}>■ stop</button>
                 {/if}
-                <button class="menu-btn danger" class:confirming={confirmingId === s.id}
-                  onclick={(e) => tryDelete(e, s.id)}
-                >{confirmingId === s.id ? 'confirm?' : '× delete'}</button>
+                {#if !s.agentState && s.saved !== false}
+                  <button class="menu-btn danger" class:confirming={confirmingId === s.id}
+                    onclick={(e) => tryDelete(e, s.id)}
+                  >{confirmingId === s.id ? 'confirm?' : '× delete'}</button>
+                {/if}
               </div>
             </div>
           {/if}

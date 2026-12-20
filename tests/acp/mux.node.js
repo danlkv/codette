@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test as run } from 'node:test';
 import assert from 'node:assert/strict';
-import { agent, client } from '@agentclientprotocol/sdk/experimental/v2';
+import { agent, client } from '@agentclientprotocol/sdk/experimental/v2/unstable';
 import { AcpMultiplexer } from '../../shared/acp/mux.js';
 import { CodetteClient } from '../../shared/acp/client.js';
 import { initialize, cancelled } from '../../shared/acp/session.js';
@@ -26,7 +26,7 @@ function until(value, predicate) {
 }
 const pending = (device, count = 1) => until(device.pending, (requests) => requests.length === count);
 
-async function setup(t, limits = {}) {
+async function setup(t) {
   let connection,
     creates = 0,
     starts = 0;
@@ -61,7 +61,7 @@ async function setup(t, limits = {}) {
       cancels.push(params.sessionId);
       interrupted.resolve();
     });
-  const mux = new AcpMultiplexer(scripted, { cwd, ...limits });
+  const mux = new AcpMultiplexer(scripted, { cwd });
   t.after(() => mux.close());
   await mux.start();
   const connect = () => new CodetteClient(mux.device(), { cwd, agentId: 'claude' }).start();
@@ -100,7 +100,16 @@ test('M1: simultaneous calls on two devices return to their callers in reverse o
   assert.equal((await first).messageId, s.id);
 });
 
-test('M2: late join sees early state and one copy of each message, with sessions isolated', async (t) => {
+test('two clients opening an empty host at once share one session', async (t) => {
+  const { a, b, connect } = await setup(t);
+  const [first, second] = await Promise.all([a.open(), b.open()]);
+  assert.equal(first.id, 's1');
+  assert.equal(second.id, 's1');
+  const third = await (await connect()).open();
+  assert.equal(third.id, 's1');
+});
+
+test('M2: a late join gets the current state and later updates only, with sessions isolated', async (t) => {
   const { a, b, send } = await setup(t);
   const s = await a.create();
   const other = await a.create();
@@ -114,14 +123,13 @@ test('M2: late join sees early state and one copy of each message, with sessions
   await until(s.transcript, (ms) => ms.length);
   const phone = await b.attach(s.id);
   assert.equal(phone.state.get(), 'running');
+  assert.deepEqual(phone.transcript.get(), []);
   await send(other.id, chunk('private'));
   await send(s.id, chunk('def'));
-  await Promise.all([phone, s].map((peer) => until(peer.transcript, (ms) => ms[0]?.content.length === 2)));
-  assert.deepEqual(phone.transcript.get(), s.transcript.get());
-  assert.deepEqual(
-    phone.transcript.get()[0].content.map((c) => c.text),
-    ['abc', 'def'],
-  );
+  await until(phone.transcript, (ms) => ms.length);
+  await until(s.transcript, (ms) => ms[0].content.length === 2);
+  assert.deepEqual(phone.transcript.get()[0].content.map((c) => c.text), ['def']);
+  assert.deepEqual(s.transcript.get()[0].content.map((c) => c.text), ['abc', 'def']);
 });
 
 test('M3: laptop disconnects, phone joins and answers, laptop reconnects', async (t) => {
@@ -137,9 +145,6 @@ test('M3: laptop disconnects, phone joins and answers, laptop reconnects', async
   assert.equal(info.agentId, 'claude');
   const same = await b.attach(info.sessionId);
   const [request] = await pending(b);
-  assert.equal(same.transcript.get().length, 1);
-  assert.equal(same.transcript.get()[0].title, 'Run tests');
-  assert.equal(same.transcript.get()[0].status, 'pending');
   await assert.rejects(same.respond(request.id, 'bogus'), /Unknown option/);
   await same.respond(request.id, 'yes');
   assert.deepEqual(await answer, { outcome: { outcome: 'selected', optionId: 'yes' } });
@@ -195,14 +200,18 @@ test('M5: closing all attachments leaves a question open until explicit interrup
   assert.deepEqual(cancels, [s.id]);
 });
 
-test('M6: joining cannot replace the workspace or silently truncate replay', async (t) => {
-  const { a, b, mux, send } = await setup(t, { maxReplayBytes: 256 });
+test('M6: joining cannot replace the workspace or ask for a replay, and works at any length', async (t) => {
+  const { a, b, mux, send } = await setup(t);
   const s = await a.create();
   const raw = client().connect(mux.device());
   await raw.agent.request('initialize', initialize);
   await assert.rejects(
     raw.agent.request('session/resume', { sessionId: s.id, cwd: '/elsewhere' }),
-    /workspace/i,
+    /workspace|unavailable/i,
+  );
+  await assert.rejects(
+    raw.agent.request('session/resume', { sessionId: s.id, cwd, replayFrom: { type: 'start' } }),
+    /saved history/i,
   );
   await assert.rejects(
     raw.agent.request('session/prompt', { sessionId: s.id, prompt: [{ type: 'text', text: 'no' }] }),
@@ -211,10 +220,10 @@ test('M6: joining cannot replace the workspace or silently truncate replay', asy
   await send(s.id, {
     sessionUpdate: 'agent_message',
     messageId: 'm',
-    content: [{ type: 'text', text: 'x'.repeat(300) }],
+    content: [{ type: 'text', text: 'x'.repeat(100000) }],
   });
   await until(s.transcript, (ms) => ms.length);
-  await assert.rejects(b.attach(s.id), /replay unavailable/i);
+  await b.attach(s.id);
   await s.prompt('still works');
 });
 
@@ -246,15 +255,6 @@ test('M4: two replies in flight still complete one adapter request and leave the
   await s.respond(fresh.id, 'no');
   assert.equal((await next).outcome.optionId, 'no');
   await pending(b, 0);
-});
-
-test('M6: a client refuses a resume result with no replay marker', async (t) => {
-  const incomplete = agent()
-    .onRequest('initialize', () => ({ ...initialize, capabilities: { session: {} } }))
-    .onRequest('session/resume', () => ({}));
-  const device = await new CodetteClient(incomplete, { cwd, agentId: 'claude' }).start();
-  t.after(() => device.disconnect());
-  await assert.rejects(device.attach('s'), /Incomplete history replay/);
 });
 
 const form = {
@@ -315,4 +315,80 @@ test('declining a form dismisses its copies and leaves the permission pending', 
   assert.deepEqual(await next, { action: 'cancel' });
   assert.deepEqual(await permission, cancelled);
   await Promise.all([pending(a, 0), pending(b, 0)]);
+});
+
+test('two devices sending to one saved chat restore it once, then stop it together', async (t) => {
+  let restores = 0,
+    closes = 0;
+  const dir = cwd + '/sub';
+  const upstream = agent()
+    .onRequest('initialize', () => ({ ...initialize, capabilities: { session: {} } }))
+    .onRequest('session/resume', async ({ client, params }) => {
+      restores++;
+      assert.equal(params.cwd, dir);
+      assert.equal(params.replayFrom, undefined);
+      return {};
+    })
+    .onRequest('session/close', () => {
+      closes++;
+      return {};
+    });
+  const mux = new AcpMultiplexer(upstream, { cwd });
+  t.after(() => mux.close());
+  await mux.start();
+  const connect = () =>
+    new CodetteClient(
+      mux.device({
+        allowed: (path) => path === dir,
+        savedCwd: (id) => (id === 'saved' ? dir : null),
+      }),
+      { cwd: dir },
+    ).start();
+  const [one, two] = await Promise.all([connect(), connect()]);
+  await assert.rejects(one.attach('unknown'), /unavailable/);
+  await assert.rejects(one.attach('saved', { cwd }), /unavailable/);
+  assert.equal(restores, 0);
+  const [a, b] = await Promise.all([one.attach('saved'), two.attach('saved')]);
+  assert.equal(restores, 1);
+  const stopped = until(b.state, (state) => state === 'stopped');
+  await a.stop();
+  await stopped;
+  assert.equal(closes, 1);
+  assert.deepEqual(await two.refresh(), []);
+});
+
+test('a device sees only permitted directories and cannot replace the host prompts', async (t) => {
+  const starts = [];
+  const upstream = agent()
+    .onRequest('initialize', () => ({
+      ...initialize,
+      capabilities: { session: { systemPrompt: {}, options: {} } },
+    }))
+    .onRequest('session/new', ({ params }) => {
+      starts.push(params);
+      return { sessionId: String(starts.length) };
+    });
+  const mux = new AcpMultiplexer(upstream, { cwd });
+  t.after(() => mux.close());
+  await mux.start();
+  const full = await new CodetteClient(mux.device({ allowed: () => true }), { cwd }).start();
+  const limited = await new CodetteClient(mux.device(), { cwd }).start();
+  const other = cwd + '/sub';
+  await full.create({ cwd: other, settings: { htmlRender: false } });
+  await limited.create({ settings: { inlineFiles: false, htmlRender: false } });
+  assert.match(starts[0].systemPrompt.content[0].text, /sourcefile/);
+  assert.doesNotMatch(starts[0].systemPrompt.content[0].text, /htmlrender/);
+  assert.equal(starts[1].systemPrompt, undefined);
+  assert.deepEqual(
+    (await full.refresh()).map((s) => s.cwd),
+    [other, cwd],
+  );
+  assert.deepEqual(
+    (await limited.refresh()).map((s) => s.cwd),
+    [cwd],
+  );
+  await assert.rejects(limited.attach('1', { cwd: other }), /unavailable/);
+  await assert.rejects(limited.create({ cwd: other }), /unavailable/);
+  await assert.rejects(limited.options({ cwd: other }), /unavailable/);
+  assert.equal(starts.length, 2);
 });

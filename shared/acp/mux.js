@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-import { agent, client, RequestError } from '@agentclientprotocol/sdk/experimental/v2';
-import { SessionView, initialize, cancelled, formCancelled } from './session.js';
+import { agent, client, RequestError } from '@agentclientprotocol/sdk/experimental/v2/unstable';
+import { makeInlineFilePrompt, HTML_RENDER_PROMPT } from '../prompts.js';
+import { initialize, cancelled, formCancelled } from './session.js';
 import { validForm } from './form.js';
 
-// One account, workspace and adapter. The SDK correlates requests separately on
-// each connection. Only subscriptions and user decisions cross connections.
+const EARLY_LIMIT = 1000;
+
+// One adapter per account and agent. Each session owns its cwd.
+// The SDK correlates requests separately on each connection.
 export class AcpMultiplexer {
   #sessions = new Map();
   #devices = new Set();
@@ -12,21 +15,22 @@ export class AcpMultiplexer {
   #adapter;
   #cwd;
   #agentId;
-  #limit;
+  #capabilities;
+  #opening = new Map();
   #creating = 0;
+  #shared = new Map();
+  // Updates the agent sends while a session is being created, before the
+  // mux knows the session: a new session's first state and commands.
   #early = new Map();
-  #earlyBytes = 0;
+  #earlyCount = 0;
 
-  constructor(target, { cwd, agentId, maxReplayBytes = 4 * 1024 * 1024 }) {
+  constructor(target, { cwd, agentId }) {
     if (!cwd) throw new Error('A trusted workspace is required');
     this.#cwd = cwd;
     this.#agentId = agentId;
-    this.#limit = maxReplayBytes;
     this.#adapter = client()
       .onNotification('session/update', ({ params }) => this.#update(params))
-      .onRequest('session/request_permission', (context) =>
-        this.#ask('session/request_permission', context),
-      )
+      .onRequest('session/request_permission', (context) => this.#ask('session/request_permission', context))
       .onRequest('elicitation/create', (context) => this.#ask('elicitation/create', context))
       .connect(target);
     this.#adapter.signal.addEventListener('abort', () => {
@@ -41,11 +45,32 @@ export class AcpMultiplexer {
       await this.close();
       throw new Error('Agent must support ACP v2 sessions');
     }
+    this.#capabilities = init.capabilities.session;
     return init;
   }
 
   close() {
     return this.#adapter.close();
+  }
+
+  get signal() {
+    return this.#adapter.signal;
+  }
+
+  cwdFor(id) {
+    return this.#sessions.get(id)?.cwd;
+  }
+
+  *sessions() {
+    for (const [id, { cwd, state, ts }] of this.#sessions) {
+      yield {
+        id,
+        cwd,
+        ts,
+        agentId: this.#agentId,
+        agentState: state.state === 'idle' ? 'idle' : 'running',
+      };
+    }
   }
 
   hasSession(id) {
@@ -59,7 +84,20 @@ export class AcpMultiplexer {
 
   // A binding for one authenticated device. Connect a stream or use the
   // SDK's in-memory client.connect(binding) in integration tests.
-  device() {
+  device({ allowed = (cwd) => cwd === this.#cwd, savedCwd = () => null, permissionMode } = {}) {
+    const directory = (params) => {
+      const { cwd, sessionId } = params;
+      const known = sessionId && (this.cwdFor(sessionId) ?? savedCwd(sessionId));
+      if (
+        (sessionId ? !known || known !== cwd : !allowed(cwd)) ||
+        (this.hasSession(sessionId) && !allowed(cwd, sessionId)) ||
+        params.mcpServers?.length ||
+        params.additionalDirectories?.length ||
+        params.systemPrompt
+      )
+        throw RequestError.invalidParams({}, 'Workspace or session unavailable');
+      return cwd;
+    };
     let device;
     const attached = (id) => {
       const session = this.#sessions.get(id);
@@ -81,19 +119,51 @@ export class AcpMultiplexer {
         else this.#formDevices.delete(device);
         return {
           ...initialize,
-          capabilities: { session: {} },
-          ...(this.#agentId && { _meta: { 'codette/agentId': this.#agentId } }),
+          capabilities: { session: this.#capabilities.options ? { options: {} } : {} },
+          _meta: { 'codette/cwd': this.#cwd, ...(this.#agentId && { 'codette/agentId': this.#agentId }) },
         };
       })
       .onRequest('session/list', () => ({
-        sessions: Array.from(this.#sessions.keys(), (sessionId) => ({ sessionId, cwd: this.#cwd })),
+        sessions: Array.from(this.#sessions, ([sessionId, { cwd }]) => ({ sessionId, cwd })).filter((s) =>
+          allowed(s.cwd, s.sessionId),
+        ),
       }))
-      .onRequest('session/new', ({ params }) => {
-        this.#checkWorkspace(params);
-        return this.#create(device);
+      .onRequest('session/options', ({ params }) => {
+        if (!this.#capabilities.options) return {};
+        return this.#adapter.agent.request('session/options', {
+          cwd: directory(params),
+          sessionId: params.sessionId,
+        });
       })
-      .onRequest('session/resume', ({ params }) => {
-        this.#checkWorkspace(params);
+      .onRequest('session/new', ({ params }) => {
+        const cwd = directory({ ...params, sessionId: undefined });
+        const configOptions = [...(params.configOptions ?? [])];
+        if (permissionMode && !configOptions.some((o) => o.configId === 'mode'))
+          configOptions.push({ configId: 'mode', type: 'id', value: permissionMode });
+        const request = { cwd, ...(configOptions.length && { configOptions }) };
+        const prompts = [];
+        if (params._meta?.['codette/inlineFiles']) prompts.push(makeInlineFilePrompt(cwd));
+        if (params._meta?.['codette/htmlRender']) prompts.push(HTML_RENDER_PROMPT);
+        if (prompts.length && this.#capabilities.systemPrompt)
+          request.systemPrompt = { mode: 'append', content: [{ type: 'text', text: prompts.join('\n\n') }] };
+        return params._meta?.['codette/shared']
+          ? this.#share(device, request)
+          : this.#create(device, request);
+      })
+      .onRequest('session/resume', async ({ params }) => {
+        const cwd = directory(params);
+        const { sessionId } = params;
+        if (!this.hasSession(sessionId)) {
+          if (!this.#opening.has(sessionId)) {
+            this.#opening.set(
+              sessionId,
+              this.#create(null, { cwd, sessionId }).finally(() =>
+                this.#opening.delete(sessionId),
+              ),
+            );
+          }
+          await this.#opening.get(sessionId);
+        }
         return this.#join(device, params);
       })
       .onRequest('session/prompt', ({ params }) => {
@@ -101,11 +171,30 @@ export class AcpMultiplexer {
         return this.#adapter.agent.request('session/prompt', params);
       })
       .onRequest('session/set_config_option', ({ params }) => {
-        attached(params.sessionId);
-        return this.#adapter.agent.request('session/set_config_option', params);
+        const session = attached(params.sessionId);
+        const previous = session.configOptions;
+        return this.#adapter.agent.request('session/set_config_option', params).then((result) => {
+          if (previous === session.configOptions && result.configOptions)
+            this.#update({
+              sessionId: params.sessionId,
+              update: { sessionUpdate: 'config_option_update', configOptions: result.configOptions },
+            });
+          return result;
+        });
       })
-      .onRequest('session/close', ({ params }) => {
-        this.#detach(attached(params.sessionId), device);
+      .onRequest('session/close', async ({ params }) => {
+        const { sessionId } = params;
+        const session = attached(sessionId);
+        if (!params._meta?.['codette/stop']) this.#detach(session, device);
+        else {
+          await this.#adapter.agent.request('session/close', { sessionId });
+          for (const question of session.pending) question.cancel();
+          this.#update({
+            sessionId,
+            update: { sessionUpdate: 'state_update', state: 'idle', _meta: { 'codette/stopped': true } },
+          });
+          this.#sessions.delete(sessionId);
+        }
         return {};
       })
       .onNotification('session/cancel', ({ params }) => {
@@ -116,28 +205,37 @@ export class AcpMultiplexer {
       });
   }
 
-  #checkWorkspace(params) {
-    if (
-      params.cwd !== this.#cwd ||
-      params.mcpServers?.length ||
-      params.additionalDirectories?.length ||
-      params.systemPrompt
-    ) {
-      throw RequestError.invalidParams({}, 'Workspace configuration is fixed by the host');
+  // Returns the live session, or creates the first one. Concurrent callers
+  // get the same session. The caller joins an existing session separately.
+  async #share(device, request) {
+    const existing = (sessionId) => ({ sessionId, _meta: { 'codette/existing': true } });
+    const first = [...this.#sessions.keys()].find((id) => this.cwdFor(id) === request.cwd);
+    if (first) return existing(first);
+    const { cwd } = request;
+    if (this.#shared.has(cwd)) return existing((await this.#shared.get(cwd)).sessionId);
+    this.#shared.set(cwd, this.#create(device, request));
+    try {
+      return await this.#shared.get(cwd);
+    } finally {
+      this.#shared.delete(cwd);
     }
   }
 
-  async #create(device) {
+  async #create(device, request = { cwd: this.#cwd }) {
     this.#creating++;
     try {
-      const result = await this.#adapter.agent.request('session/new', { cwd: this.#cwd });
-      const id = result.sessionId;
+      const result = await this.#adapter.agent.request(
+        request.sessionId ? 'session/resume' : 'session/new',
+        request,
+      );
+      const id = request.sessionId ?? result.sessionId;
       if (this.#sessions.has(id)) throw new Error('Agent reused an active session ID');
       const session = {
+        cwd: request.cwd,
+        ts: Date.now(),
         devices: new Set(),
         pending: new Set(),
-        view: new SessionView(),
-        bytes: 0,
+        state: { sessionUpdate: 'state_update', state: 'idle' },
         configOptions: result.configOptions,
         availableCommands: result.availableCommands,
       };
@@ -149,7 +247,7 @@ export class AcpMultiplexer {
     } finally {
       if (--this.#creating === 0) {
         this.#early.clear();
-        this.#earlyBytes = 0;
+        this.#earlyCount = 0;
       }
     }
   }
@@ -158,51 +256,40 @@ export class AcpMultiplexer {
     const { sessionId, update } = params;
     const session = this.#sessions.get(sessionId);
     if (!session) {
-      if (this.#creating) {
-        this.#earlyBytes += new TextEncoder().encode(JSON.stringify(params)).length;
-        if (this.#earlyBytes > this.#limit) {
-          this.#adapter.close(new Error('Early update buffer exceeded'));
-          return;
-        }
+      // Bounded: without a replay a new session sends only a few updates first.
+      if (this.#creating && this.#earlyCount < EARLY_LIMIT) {
         if (!this.#early.has(sessionId)) this.#early.set(sessionId, []);
         this.#early.get(sessionId).push(params);
+        this.#earlyCount++;
       }
       return;
     }
+    if (update.sessionUpdate === 'usage_update') session.usage = { ...session.usage, ...update };
     if (update.sessionUpdate === 'config_option_update') session.configOptions = update.configOptions;
     if (update.sessionUpdate === 'available_commands_update')
       session.availableCommands = update.availableCommands;
-    const { view } = session;
-    if (view.replayable) {
-      session.bytes += new TextEncoder().encode(JSON.stringify(update)).length;
-      if (session.bytes > this.#limit) view.replayable = false;
-      else view.apply(update);
-      if (!view.replayable) view.messages.clear();
-    }
-    if (update.sessionUpdate === 'state_update') view.state = update;
+    if (update.sessionUpdate === 'state_update') session.state = update;
     for (const peer of session.devices) {
       peer.client.notify('session/update', params).catch(() => peer.close());
     }
   }
 
+  // Subscribes a device to a live session. It receives the current state,
+  // open requests and every later update. Saved history provides earlier ones.
   async #join(device, { sessionId, replayFrom }) {
     const session = this.#sessions.get(sessionId);
     if (!session) throw new RequestError(-32002, 'Session is not live on this host');
-    const { view, devices, pending } = session;
-    if (devices.has(device) || (replayFrom && replayFrom.type !== 'start')) {
-      throw RequestError.invalidParams({}, 'Expected a new attachment with an optional full replay');
-    }
-    if (replayFrom && !view.replayable) throw new RequestError(-32000, 'Full replay unavailable');
+    if (replayFrom) throw RequestError.invalidParams({}, 'Replay is not supported; read saved history');
+    if (device.signal.aborted) throw new Error('Connection closed');
+    const { devices, pending } = session;
+    if (devices.has(device)) throw RequestError.invalidParams({}, 'Already attached');
 
-    // Queue the entire snapshot before yielding. SDK writes on this connection
-    // stay ordered, so the next live update follows the snapshot exactly once.
+    // Queue the state before yielding. SDK writes on this connection stay
+    // ordered, so the next live update follows it.
     const send = (update) => device.client.notify('session/update', { sessionId, update });
     const writes = [];
-    if (replayFrom) {
-      for (const message of view.messages.values()) writes.push(send(message));
-      writes.push(send({ sessionUpdate: 'replay_complete' }));
-    }
-    writes.push(send(view.state));
+    if (session.usage) writes.push(send(session.usage));
+    writes.push(send(session.state));
     devices.add(device);
     try {
       await Promise.all(writes);
@@ -227,7 +314,8 @@ export class AcpMultiplexer {
     if (!session || signal.aborted) return cancellation;
     const formDevices = this.#formDevices;
     const copies = new Map();
-    const { promise, resolve } = Promise.withResolvers();
+    let resolve;
+    const promise = new Promise((done) => (resolve = done));
     const cancel = () => question.finish(cancellation);
     const question = {
       cancel,

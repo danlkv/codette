@@ -6,6 +6,10 @@
   import { sessionCwd } from '../store.js';
   let { tool, running = false, onOpenFile = null, badge = null } = $props(); // tool: { name, summary, input, id }
 
+  const shell = $derived(tool.shell ?? (tool.name === 'Bash' ? { command: tool.input?.command } : null));
+  const description = $derived([tool.input?.description, tool.input?.command_description]
+    .find(value => typeof value === 'string' && value.trim())?.trim());
+  const exit = $derived(shell?.exit?.signal || shell?.exit?.exitCode);
   let open = $state(false);
 
   function rel(path) {
@@ -24,15 +28,33 @@
 
 <div class="tool" class:open>
   <button class="header" onclick={() => open = !open} title="Click to {open ? 'collapse' : 'expand'}">
-    <span class="icon">{toolIcon(tool.name)}</span>
-    <span class="name">{tool.name}</span>
-    {#if tool.summary}
-      <span class="sep">›</span>
-      <span class="arg">{rel(tool.summary)}</span>
+    {#if shell}
+      <span class="icon">❯</span>
+      <span class="arg command">{description || shell.command || tool.name}</span>
+    {:else}
+      <span class="icon">{toolIcon(tool.name)}</span>
+      <span class="name">{tool.name}</span>
+      {#if tool.summary}
+        <span class="sep">›</span>
+        <span class="arg">{rel(tool.summary)}</span>
+      {/if}
     {/if}
     <span class="spacer"></span>
     {#if badge}
       {@render badge()}
+    {:else if shell}
+      {#if shell.cancelled}
+        <span class="badge" role="img" aria-label="Cancelled" title="Cancelled">⊘</span>
+      {:else if tool.failed}
+        {@const failure = exit != null && exit !== 0 ? ' ' + exit : ''}
+        <span class="badge failed" role="img" aria-label={'Failed' + failure} title={'Failed' + failure}>✗{failure}</span>
+      {:else if running}
+        <span class="badge running" role="img" aria-label="Running" title="Running">⟳</span>
+      {:else}
+        <span class="badge done" role="img" aria-label="Completed" title="Completed">✓</span>
+      {/if}
+    {:else if tool.failed}
+      <span class="badge failed">failed</span>
     {:else if running}
       <span class="badge running">running</span>
     {:else}
@@ -40,9 +62,20 @@
     {/if}
     <span class="chevron">{open ? '▾' : '▸'}</span>
   </button>
+  {#if badge && shell?.command && description && !open}
+    <pre class="permission-command">{shell.command}</pre>
+  {/if}
   {#if open}
     <div class="detail">
-      {#if tool.input}
+      {#if shell}
+        <pre>{shell.command}</pre>
+        {#if shell.exit?.exitCode != null}<div class="diff-path">Exit code {shell.exit.exitCode}</div>{/if}
+        {#if shell.exit?.signal}<div class="diff-path">Signal {shell.exit.signal}</div>{/if}
+        {#if shell.cwd}<div class="diff-path">{shell.cwd}</div>{/if}
+        {#if tool.input}
+          <details><summary>{tool.name} input</summary><pre>{JSON.stringify(tool.input, null, 2)}</pre></details>
+        {/if}
+      {:else if tool.input}
         {#if tool.name === 'Edit' && editDiff(tool.input)}
           {@const diff = editDiff(tool.input)}
           {#if tool.input.file_path}
@@ -108,8 +141,11 @@
   .arg   { color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40ch; }
   .spacer { flex: 1; }
   .badge {
+    white-space: nowrap;
     font-size: .7rem; padding: 1px 6px; border-radius: 99px;
   }
+  .badge.failed { background: #7f1d1d; color: #fee2e2; }
+  .command { font-family: monospace; color: var(--text); max-width: none; }
   .badge.running { background: #78350f; color: #fcd34d; }
   .badge.done    { background: #14532d; color: #86efac; }
   :global([data-theme="light"]) .badge.running { background: #fef3c7; color: #92400e; }
@@ -122,7 +158,8 @@
     flex-direction: column;
     gap: 8px;
   }
-  .detail pre {
+  .permission-command { padding: 4px 12px; }
+  .detail pre, .permission-command {
     margin: 0; font: .78rem/1.5 'SF Mono', 'Fira Code', monospace;
     color: var(--text-muted); white-space: pre-wrap; word-break: break-all;
   }

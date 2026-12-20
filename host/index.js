@@ -3,9 +3,9 @@
 // Copyright 2026 Danylo Lykov
 
 import { parseArgs } from 'node:util';
+import { relayChannels } from './relay-channels.js';
 import { startLocalServices } from './local.js';
 import { createHistory, stripThinking } from './history.js';
-import { createWorkspace } from './workspace.js';
 import { execSync, execFileSync } from 'child_process';
 import { createSpawnSession, createSdkSession, fetchSupportedModels } from './session.js';
 import { randomBytes } from 'crypto';
@@ -72,7 +72,7 @@ function parseCliFlags() {
 const _cli = parseCliFlags();
 async function startListeners() {
   try {
-    return await startLocalServices(_cli, loadNames);
+    return await startLocalServices(_cli, loadNames, saveName, _cli.local ? null : { history, active: id => agents.has(id) });
   } catch (error) {
     console.error('codette:', error.message);
     process.exit(1);
@@ -89,7 +89,7 @@ if (_cli.version) {
 
 if (_cli.help) {
   process.stdout.write(`Usage: codette [options]
-       codette chat [--socket NAME]  Join the local host
+       codette chat [--socket NAME] [--agent NAME] [--session ID]  Join the local host
        codette login            Register this host with the server
        codette update           Pull latest source + reinstall dependencies
 
@@ -98,7 +98,7 @@ Options:
   --web                 Serve the browser on 127.0.0.1
   --port <number>       Web port (default 3000, 0 selects a free port)
   --socket <name>       Name the local socket (default: current workspace)
-  --agent <name>        Local chat agent: claude (default), codex or demo
+  --agent <name>        ACP chat agent: claude (default), codex or demo
   -s, --server <url>    Server WebSocket URL
   -u, --username <name> Username shown in chat
   -p, --password <pass> Password for web login
@@ -143,7 +143,7 @@ function saveName(id, name) {
 }
 
 if (_cli.local && !['login', 'update'].includes(process.argv[2])) {
-  const close = await startListeners();
+  const { close } = await startListeners();
   await new Promise(resolve => {
     process.once('SIGINT', resolve);
     process.once('SIGTERM', resolve);
@@ -292,7 +292,8 @@ const history = createHistory({
     return session ? (session.streaming ? 'running' : 'idle') : null;
   },
 });
-const listSessions = history.list;
+// The legacy relay protocol runs only Claude.
+const listSessions = () => history.list().filter((s) => s.agentId === 'claude');
 const getSessionCwd = id => history.find(id)?.cwd;
 const findSessionFile = id => history.find(id)?.file;
 
@@ -476,13 +477,14 @@ function startSession(extraArgs = [], sessionIdHint = null, overrideCwd = null, 
   if (backend === 'sdk') {
     session.onPermission = ({ toolName, input, toolUseId, title, displayName, description, handler }) => {
       log('info', 'permission request', { tool: toolName, session: session.sessionId?.slice(0, 8) });
-      pendingPermissions.set(toolUseId, { handler, input });
-      hostSend({
+      const request = {
         type: 'permission_request',
         sessionId: session.sessionId,
         toolUseId, toolName, input,
         title, displayName, description,
-      });
+      };
+      pendingPermissions.set(toolUseId, { handler, input, request });
+      hostSend(request);
     };
   }
 
@@ -495,7 +497,8 @@ rpc.onSend = (type) => trace({ ts: Date.now(), src: 'host', dst: 'server', type 
 // Encrypt RPC results when e2e is active — result becomes {nonce, ciphertext}.
 // File/dir responses use deterministic nonce (cacheable); others use random nonce.
 rpc.encryptResult = async (result, type) => {
-  if (!encKey) return result;
+  // null means not found; it carries no data to hide.
+  if (!encKey || result == null) return result;
   const content = JSON.stringify(result);
   if ((type === 'get_file' || type === 'get_fs') && nonceKey) {
     return encryptDet(encKey, nonceKey, content, content);
@@ -522,8 +525,13 @@ rpc.register('get_session_summaries', (msg) => dashIndex.summaries({
 const harnessStatus = createHarnessStatus({ hostStartedAt: HOST_STARTED_AT });
 rpc.register('get_harness_status', () => harnessStatus.get());
 
-const workspace = createWorkspace({
-  cwdFor: getSessionCwd, extraRoots: ALLOWED_PREFIXES, unrestricted: NO_DIR_PRIVACY,
+const services = await startListeners();
+const { workspace } = services;
+rpc.register('get_sessions', services.history.list);
+rpc.register('delete_session', msg => {
+  const result = services.history.remove(msg);
+  sendSessionList();
+  return result;
 });
 rpc.register('get_fs', workspace.fs);
 rpc.register('get_file', workspace.file);
@@ -531,11 +539,10 @@ rpc.register('get_git_log', workspace.gitLog);
 rpc.register('get_git_status', workspace.gitStatus);
 rpc.register('get_git_file_diff', workspace.gitFileDiff);
 rpc.register('get_git_diff', workspace.gitDiff);
-rpc.register('get_session_history', msg => history.page(msg) ?? { lines: [], totalLines: 0 });
+rpc.register('get_session_history', msg => history.page(msg));
 
 rpc.register('set_session_name', (msg) => {
-  if (!msg.sessionId) throw new Error('sessionId required');
-  saveName(msg.sessionId, msg.name || null);
+  services.history.rename(msg);
   log('info', 'set_session_name', { session: msg.sessionId.slice(0, 8), name: msg.name });
   sendSessionList();
   return { ok: true };
@@ -623,7 +630,7 @@ function handleServerOpen() {
   log('info', 'host connected to server', { url: SERVER_URL });
   // Register public key so server can verify client JWTs. min_iat revokes
   // chat JWTs minted before this host started (doc/auth.spec.md "Token revocation").
-  serverTransport.send(JSON.stringify({ type: 'host_pubkey', pubkey: HOST_PUB_KEY, min_iat: HOST_START_TS }));
+  serverTransport.send(JSON.stringify({ type: 'host_pubkey', acp: Boolean(encKey), pubkey: HOST_PUB_KEY, min_iat: HOST_START_TS }));
   // Re-announce agent states in one batch so server map is correct after reconnect/restart
   const states = {};
   for (const [sessionId, session] of agents) {
@@ -638,6 +645,8 @@ async function handleServerMessage(data) {
     const raw = data.toString();
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
+
+    if (!msg || channels.handle(msg)) return;
 
     // Per-field decrypt: nonce+ciphertext → inner JSON merged onto outer routing fields.
     let wasDecrypted = false;
@@ -671,6 +680,8 @@ async function handleServerMessage(data) {
     if (msg.type === 'list_sessions') {
       log('info', 'list_sessions requested', { e2e: !!encKey });
       sendSessionList();
+      // A browser asks for the list when it connects: give it the open requests too.
+      for (const { request } of pendingPermissions.values()) hostSend(request);
       return;
     }
 
@@ -818,13 +829,19 @@ async function handleServerMessage(data) {
     }
 }
 
-const closeListeners = typeof process.getuid === 'function' || _cli.socket !== undefined || _cli.web
-  ? await startListeners() : undefined;
+await encKeyReady;
+if (E2E_ENABLED && !encKey) throw new Error('Could not initialize host encryption');
+const channels = relayChannels({
+  key: encKey,
+  connect: services.connect,
+  send: (frame) => serverTransport.send(frame, frame.type === 'acp_data' ? 8 * 1024 * 1024 : Infinity),
+});
 
 serverTransport = new HostServerTransport({
   createUrl: createServerUrl,
   onOpen: handleServerOpen,
   onMessage: handleServerMessage,
+  onDisconnect: channels.disconnect,
   onTakenOver: () => {
     log('error', 'this host was taken over by another host connection using the same key (another codette instance?) — exiting');
     void shutdown(1);
@@ -838,7 +855,7 @@ serverTransport.start();
 async function shutdown(code) {
   serverTransport.stop();
   for (const [, session] of agents) session.stop();
-  await closeListeners?.();
+  await services.close();
   process.exit(code);
 }
 process.once('SIGTERM', () => shutdown(0));

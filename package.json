@@ -7,12 +7,14 @@
   "scripts": {
     "test": "npx playwright test --config tests/playwright.config.js",
     "test:headed": "npx playwright test --config tests/playwright.config.js --headed",
-    "test:unit": "node --test 'server/src/**/*.test.js' 'client/src/**/*.test.js' 'host/*.test.js' 'host/dashboard/**/*.test.js'",
+    "test:unit": "node --test 'server/src/**/*.test.js' 'client/src/**/*.test.js' 'host/*.test.js' 'host/dashboard/**/*.test.js' 'shared/**/*.test.js'",
     "test:acp": "node --test tests/acp/*.node.js",
     "test:adapters": "node --test tests/acp/adapters/*.node.js",
-    "test:agent-picker": "npm run build --prefix client && node --test tests/acp/agents.browser.js",
+    "test:agent-picker": "npm run build --prefix client && node --test tests/acp/agents.browser.js tests/acp/relay-history.browser.js",
     "cli": "node cli/index.js",
-    "test:web": "npm run build --prefix client && node --test tests/acp/web.integration.js",
+    "test:web": "npm run build --prefix client && node --test tests/acp/web.integration.js tests/acp/local-chat.browser.js",
+    "test:handoff": "npm run build --prefix client && node --test tests/acp/handoff.browser.js",
+    "test:relay": "npm run build --prefix client && node --test tests/acp/relay.integration.js tests/acp/relay.browser.js",
     "test:cli": "node --test tests/acp/cli.integration.js"
   },
   "devDependencies": {

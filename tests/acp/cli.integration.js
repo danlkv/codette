@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, mkdir, readdir, symlink } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, readdir, symlink, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { terminal } from './terminal.js';
@@ -68,11 +68,23 @@ test('workspace socket keeps a pending question when all chats quit', { timeout:
   b.send('/answer 1 2');
   await b.wait('Selected color: blue');
   await b.quit();
+  // A terminal that joins later sees no earlier messages, only open requests.
   const c = terminal(t, home, ['chat'], cwd);
-  await c.wait('Selected color: blue');
+  await c.wait('/help');
   c.send('/pending');
   await c.wait('No pending requests.');
   await c.quit();
   await server.stop();
   assert.deepEqual((await readdir(home)).sort(), ['.codette-sockets', 'link', 'project']);
+});
+
+test('a host keeps an ordinary file at its socket path', { timeout: 8000 }, async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'codette-cli-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const file = join(home, '.codette-sockets', 'work.sock');
+  await mkdir(join(home, '.codette-sockets'), { mode: 0o700 });
+  await writeFile(file, 'keep');
+  const server = terminal(t, home, ['--local', '--agent', 'demo', '--socket', 'work']);
+  assert.match(await server.failed(), /already in use/);
+  assert.equal(await readFile(file, 'utf8'), 'keep');
 });

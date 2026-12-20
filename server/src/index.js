@@ -10,6 +10,8 @@ import path from 'path';
 import { readFileSync, existsSync } from 'fs';
 import { execFileSync } from 'child_process';
 import cookieParser from 'cookie-parser';
+import { serveRelay } from './acp-web.js';
+import { relayChannels } from './relay-channels.js';
 import { RpcClient } from './rpc.js';
 import { unpackParam } from '../../shared/crypto.js';
 import {
@@ -47,6 +49,7 @@ class HostContext {
     this.sessionListResponse = null;  // cached REST response (plaintext or encrypted)
     this.pendingDelete  = new Map();  // sessionId → res
     this.rpc = new RpcClient();
+    this.channels = relayChannels(ws);
   }
 
   broadcast(msg) {
@@ -110,6 +113,21 @@ app.use((req, res, next) => {
 });
 
 const clientDist = path.resolve(__dirname, '../../client/dist');
+const server = createServer(app);
+const acpWeb = await serveRelay({
+  server,
+  assets: existsSync(path.join(clientDist, 'index.html')) ? clientDist : null,
+  async authenticate(req, response) {
+    if (response) return req.claudeHost && { host: req.claudeHost, response };
+    const protocols = req.headers['sec-websocket-protocol']?.split(/,\s*/) ?? [];
+    const token = protocols.find(p => p.startsWith('codette.'))?.slice('codette.'.length);
+    const host = hosts.get(unsafeDecodeJwtUsername(token));
+    if (!host?.acp || !protocols.includes('acp')) return null;
+    const user = await verifyChatJwt(token, host);
+    return user && hosts.get(user.username) === host ? { host } : null;
+  },
+});
+app.get('/', (req, res, next) => req.query.acp === '1' ? acpWeb.request(req, res) : next());
 app.use(express.static(clientDist));
 
 // ── Trace helper ──────────────────────────────────────────────────────────────
@@ -145,6 +163,7 @@ async function requireJwt(req, res, next) {
   // claimedUsername by construction (both come from the same JWT).
   const payload = await verifyChatJwt(token, host);
   if (!payload) return res.status(401).json({ error: 'Unauthorized' });
+  if (hosts.get(payload.username) !== host) return res.status(503).json({ error: 'Host changed' });
   req.user = payload;
   next();
 }
@@ -222,6 +241,17 @@ app.post('/api/auth/verify', authRateLimit, (req, res) => {
   res.on('close', () => host.rpc.cancel(rid));
 });
 
+// During migration the same URLs also serve the original account-wide archive.
+app.get(/^\/api\/sessions(?:\/|$)/,
+  (req, res, next) => req.get('X-Codette-Protocol') === 'acp' ? next() : next('route'),
+  (req, res, next) => req.path === '/api/sessions' ? next() : expensiveLimiter(req, res, next),
+  requireJwt, requireHost,
+  (req, res) => {
+    if (!req.claudeHost.acp) return res.status(503).json({ error: 'Host does not offer encrypted ACP' });
+    return acpWeb.request(req, res);
+  },
+);
+
 // ── Sessions list ─────────────────────────────────────────────────────────────
 app.get('/api/sessions', requireJwt, (req, res) => {
   const host = hosts.get(req.user.username);
@@ -240,7 +270,8 @@ app.get('/api/sessions/:id/history', expensiveLimiter, requireJwt, requireHost, 
     (err, result) => {
       if (res.headersSent) return;
       if (err) return res.status(504).json({ error: err.message });
-      res.json({ ...result, incremental });
+      // The legacy client reads an unknown session as empty history.
+      res.json({ ...(result ?? { lines: [], totalLines: 0 }), incremental });
     }, 30000);
   res.on('close', () => host.rpc.cancel(rid));
 });
@@ -349,6 +380,13 @@ app.delete('/api/sessions/:id', requireJwt, requireHost, (req, res) => {
   const wireMsg = enc
     ? { type: 'delete_session', sessionId: id, ...unpackParam(enc) }
     : { type: 'delete_session', sessionId: id };
+  if (host.acp) {
+    const { type, ...params } = wireMsg;
+    const rid = host.rpc.call(host.ws, type, params,
+      (err, result) => { if (!res.headersSent) err ? res.status(504).json({ error: err.message }) : res.json(result); });
+    res.on('close', () => host.rpc.cancel(rid));
+    return;
+  }
   host.pendingDelete.set(id, res);
   wtrace('server', 'host', 'delete_session', { sessionId: id.slice(0, 8) });
   host.ws.send(JSON.stringify(wireMsg));
@@ -407,7 +445,6 @@ if (existsSync(hostDir)) {
 app.get(/.*/, (_req, res) => res.sendFile(path.join(clientDist, 'index.html')));
 
 // ── WebSocket server ──────────────────────────────────────────────────────────
-const server = createServer(app);
 const wss = new WebSocketServer({ noServer: true });
 
 // /host auth runs BEFORE the socket is accepted: the 101 is sent only after
@@ -422,6 +459,8 @@ server.on('upgrade', async (req, socket, head) => {
   const url = new URL(req.url, 'http://localhost');
 
   if (url.pathname === '/ws') {
+    if (req.headers['sec-websocket-protocol']?.split(/,\s*/).includes('acp'))
+      return acpWeb.upgrade(req, socket, head);
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
     return;
   }
@@ -466,6 +505,7 @@ wss.on('connection', async (ws, req, validated) => {
         return;
       }
       console.log(`[server] host takeover: ${validated.username} (evicting previous connection)`);
+      prev.channels.disconnect();
       try { prev.ws.close(WS_CLOSE_TAKEN_OVER, WS_TAKEN_OVER_REASON); } catch {}
     }
 
@@ -486,10 +526,12 @@ wss.on('connection', async (ws, req, validated) => {
         return;
       }
 
-      if (host.rpc.handle(ev)) return;
+      if (!ev || hosts.get(validated.username) !== host) return;
+      if (host.channels.handle(ev) || host.rpc.handle(ev)) return;
 
       if (ev?.type === 'host_pubkey') {
         wtrace('host', 'server', 'host_pubkey');
+        host.acp = ev.acp === true;
         host.pubkey = ev.pubkey;
         host.minIat = ev.min_iat;  // chat JWTs with iat < min_iat are revoked (doc/auth.spec.md "Token revocation")
         host.pubkeyKey = importSPKI(ev.pubkey, 'ES256');
@@ -548,6 +590,7 @@ wss.on('connection', async (ws, req, validated) => {
     });
 
     ws.on('close', () => {
+      host.channels.disconnect();
       host.rpc.flush();
       // Superseded by a takeover: the map now points at the new connection —
       // don't unregister it or tell clients the host went away.
@@ -586,6 +629,8 @@ wss.on('connection', async (ws, req, validated) => {
       let msg;
       try { msg = JSON.parse(data.toString()); } catch { return; }
 
+      // A legacy browser cannot open, address or close relay channels.
+      if (typeof msg?.type !== 'string' || msg.type.startsWith('acp_')) return;
       wtrace('client', 'server', msg.type, { sessionId: msg.sessionId?.slice(0, 8) ?? null });
       const h = hosts.get(verifiedUsername);
       if (h?.ws?.readyState === WebSocket.OPEN) {

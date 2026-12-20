@@ -2,20 +2,33 @@
 <!-- Copyright 2026 Danylo Lykov -->
 
 <script>
+  import { untrack } from 'svelte';
   import { shouldAutoRespond, needsSubmitRow, allAnswered } from './question-policy.js';
 
   let { msg, onRespond = null } = $props();
   const interactive = $derived(!!onRespond && !msg.resolved);
-  let answers = $state(msg.answers ? { ...msg.answers } : {});
+  let answers = $state(untrack(() => ({ ...msg.answers })));
   let otherText = $state({});
   let showOther = $state({});
 
+  // Labels chosen per multi-select question. `answers` holds them joined,
+  // the form AskUserQuestion expects; `selections` keeps them apart.
+  let picked = $state({});
+
   function respond() {
-    onRespond(msg.toolUseId, true, { updatedInput: { answers: { ...answers } } });
+    const selections = {};
+    for (const q of questions) selections[q.question] = q.multiSelect ? [...(picked[q.question] ?? [])] : answers[q.question];
+    onRespond(msg.toolUseId, true, { updatedInput: { answers: { ...answers } }, selections });
   }
 
+  const isPicked = (q, label) => q.multiSelect ? !!picked[q.question]?.includes(label) : answers[q.question] === label;
+
   function select(q, label) {
-    answers[q.question] = label;
+    if (q.multiSelect) {
+      const current = picked[q.question] ?? [];
+      picked[q.question] = current.includes(label) ? current.filter(l => l !== label) : [...current, label];
+      answers[q.question] = picked[q.question].join(', ');
+    } else answers[q.question] = label;
     if (!msg.toolUseId) return; // non-interactive history
     if (shouldAutoRespond(questions, q)) respond();
   }
@@ -23,15 +36,20 @@
   function submitOther(q) {
     const text = otherText[q.question]?.trim();
     if (!text) return;
-    answers[q.question] = text;
+    if (q.multiSelect) {
+      picked[q.question] = [...(picked[q.question] ?? []).filter(l => q.options.some(o => o.label === l)), text];
+      answers[q.question] = picked[q.question].join(', ');
+    } else answers[q.question] = text;
     showOther[q.question] = false; // collapse input into the selected row
     if (!msg.toolUseId) return;
     if (shouldAutoRespond(questions, q)) respond();
   }
 
   const questions = $derived(msg.questions ?? msg.input?.questions ?? []);
-  const isCustomAnswer = (q) =>
-    answers[q.question] && !q.options?.some(o => o.label === answers[q.question]);
+  const customOf = (q) => q.multiSelect
+    ? (picked[q.question] ?? []).find(l => !q.options?.some(o => o.label === l))
+    : answers[q.question] && !q.options?.some(o => o.label === answers[q.question]) ? answers[q.question] : undefined;
+  const isCustomAnswer = (q) => customOf(q) !== undefined;
 </script>
 
 <div class="qblock" class:resolved={msg.resolved}>
@@ -40,7 +58,7 @@
     <span class="label">claude asked</span>
     <span class="spacer"></span>
     {#if !interactive && !msg.resolved}
-      <span class="tag pending">auto-answered</span>
+      <span class="tag pending">not answered</span>
     {:else if msg.resolved}
       <span class="tag answered">answered</span>
     {:else}
@@ -55,13 +73,13 @@
         <div class="options">
           {#each q.options as opt}
             {#if interactive}
-              <button class="opt clickable" class:selected={answers[q.question] === opt.label}
+              <button class="opt clickable" class:selected={isPicked(q, opt.label)}
                 onclick={() => select(q, opt.label)}>
                 <span class="opt-label">{opt.label}</span>
                 {#if opt.description}<span class="opt-desc">{opt.description}</span>{/if}
               </button>
             {:else}
-              <div class="opt" class:selected={answers[q.question] === opt.label}>
+              <div class="opt" class:selected={isPicked(q, opt.label)}>
                 <span class="opt-label">{opt.label}</span>
                 {#if opt.description}<span class="opt-desc">{opt.description}</span>{/if}
               </div>
@@ -76,8 +94,8 @@
               </div>
             {:else if isCustomAnswer(q)}
               <button class="opt other clickable selected"
-                onclick={() => { otherText[q.question] = answers[q.question]; showOther[q.question] = true; }}>
-                <span class="opt-label">{answers[q.question]}</span><span class="opt-desc">your answer</span>
+                onclick={() => { otherText[q.question] = customOf(q); showOther[q.question] = true; }}>
+                <span class="opt-label">{customOf(q)}</span><span class="opt-desc">your answer</span>
               </button>
             {:else}
               <button class="opt other clickable" onclick={() => showOther[q.question] = true}>

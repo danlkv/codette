@@ -6,7 +6,7 @@
   import MessageBubble from './MessageBubble.svelte';
   import { tweened } from 'svelte/motion';
   import { cubicOut } from 'svelte/easing';
-  let { hostStatus, historyLoading = false, sessionId = null, token = null, onOpenFile = null,
+  let { agentLabel, hostStatus, historyLoading = false, sessionId = null, token = null, onOpenFile = null,
         hasMoreHistory = false, onLoadEarlier = () => {}, onRespond = null } = $props();
 
   let el = $state();
@@ -21,7 +21,15 @@
   // Scroll position preservation during prepend (for browsers without overflow-anchor support)
   let firstMsgId = null;
   let scrollSnap = null;
+  // One list shows every chat. Another chat opens at its latest message.
+  let shownSession = sessionId;
   $effect.pre(() => {
+    if (sessionId !== shownSession) {
+      shownSession = sessionId;
+      pinned = true;
+      firstMsgId = null;
+      scrollSnap = null;
+    }
     const newFirst = $messages[0]?.id ?? null;
     if (newFirst !== firstMsgId && firstMsgId !== null && el) {
       scrollSnap = { top: el.scrollTop, height: el.scrollHeight };
@@ -119,7 +127,7 @@
         {#if hasMoreHistory && i === sentinelIndex}
           <div use:sentinel style="height:1px;margin:0"></div>
         {/if}
-        <MessageBubble msg={m} isStreaming={!!m.streaming} {sessionId} {token} {onOpenFile} {onRespond} />
+        <MessageBubble {agentLabel} msg={m} isStreaming={!!m.streaming} {sessionId} {token} {onOpenFile} {onRespond} />
       {/each}
     </div>
   </div>

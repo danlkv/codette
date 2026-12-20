@@ -66,7 +66,31 @@ const reads = new Map([
   ['git/file-diff', 'gitFileDiff'],
 ]);
 
-async function api(req, res, url, identity, history, workspace) {
+async function api(req, res, url, identity, history, workspace, dashboard) {
+  if (req.method === 'DELETE' || req.method === 'PUT') {
+    const match = /^\/api\/sessions\/([^/]+)(\/name)?$/.exec(url.pathname);
+    if (!match || Boolean(match[2]) !== (req.method === 'PUT')) return reply(res, 405);
+    const sessionId = decodeURIComponent(match[1]);
+    // A refused change (a running session, an unknown id) is a conflict with its reason.
+    const change = (run) => run().then((data) => reply(res, 200, data), (error) => reply(res, 409, { error: error.message }));
+    if (!match[2]) return change(() => history.remove({ sessionId }, identity));
+    let body = '';
+    req.setEncoding('utf8');
+    for await (const chunk of req) {
+      body += chunk;
+      if (body.length > 8192) return reply(res, 413);
+    }
+    const { name } = JSON.parse(body) ?? {};
+    if (name !== null && typeof name !== 'string') return reply(res, 400);
+    return change(() => history.rename({ sessionId, name }, identity));
+  }
+  if (dashboard && url.pathname === '/api/session_summaries')
+    return reply(
+      res,
+      200,
+      await dashboard.summaries((url.searchParams.get('ids') || '').split(',').filter(Boolean)),
+    );
+  if (dashboard && url.pathname === '/api/harness_status') return reply(res, 200, await dashboard.status());
   if (url.pathname === '/api/sessions') return reply(res, 200, await history.list(identity));
   const match = /^\/api\/sessions\/([^/]+)\/(.+)$/.exec(url.pathname);
   if (!match) return reply(res, 404, { error: 'Unknown route' });
@@ -83,7 +107,7 @@ async function api(req, res, url, identity, history, workspace) {
   const method = reads.get(route);
   if (!method) return reply(res, 404, { error: 'Unknown route' });
   const data = await workspace[method](
-    { sessionId, path: q.get('path'), commit: q.get('commit') },
+    { sessionId, path: q.get('path'), encPath: q.get('enc_path'), commit: q.get('commit') },
     identity,
   );
   // Authorization and the host read must precede revalidation, including a 304.
@@ -91,7 +115,7 @@ async function api(req, res, url, identity, history, workspace) {
     const tag = '"' + createHash('sha256').update(JSON.stringify(data)).digest('base64url') + '"';
     res.setHeader('ETag', tag);
     res.setHeader('Cache-Control', 'private, no-cache');
-    res.setHeader('Vary', 'Authorization');
+    res.setHeader('Vary', 'Authorization, X-Codette-Protocol');
     if (req.headers['if-none-match']?.split(/,\s*/).includes(tag)) return reply(res, 304);
   }
   reply(res, 200, data);
@@ -106,27 +130,32 @@ export async function serveCodette({
   connectAgent,
   history,
   workspace,
+  dashboard,
   assets = fileURLToPath(new URL('../client/dist/', import.meta.url)),
   local = false,
+  server: existing,
 }) {
-  const files = await staticAssets(assets);
+  const files = assets ? await staticAssets(assets) : new Map();
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: 8 * 1024 * 1024,
     handleProtocols: (protocols) => (protocols.has('acp') ? 'acp' : false),
   });
-  const server = createServer(async (req, res) => {
+  const server = existing ?? createServer();
+  async function request(req, res) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'DENY');
     try {
-      if (req.method !== 'GET' && req.method !== 'HEAD') return reply(res, 405);
       const url = new URL(req.url, 'http://localhost');
+      const write =
+        local && url.pathname.startsWith('/api/sessions/') && ['DELETE', 'PUT'].includes(req.method);
+      if (!write && req.method !== 'GET' && req.method !== 'HEAD') return reply(res, 405);
       if (url.pathname.startsWith('/api/')) {
-        const identity = await authenticate(req);
+        const identity = await authenticate(req, res);
         if (!identity) return reply(res, 401, { error: 'Unauthorized' });
-        await api(req, res, url, identity, history, workspace);
+        await api(req, res, url, identity, history, workspace, dashboard);
         return;
       }
       const file = files.get(url.pathname === '/' ? '/index.html' : url.pathname);
@@ -138,14 +167,14 @@ export async function serveCodette({
       res.setHeader('Content-Type', types.get(extname(file)) ?? 'application/octet-stream');
       res.end(body);
     } catch (error) {
-      if (error instanceof RangeError || error instanceof URIError)
+      if (error instanceof RangeError || error instanceof SyntaxError || error instanceof URIError)
         return reply(res, 400, { error: 'Invalid request' });
       // Never send filesystem paths, subprocess errors or stack traces to the browser.
       reply(res, 404, { error: 'Resource unavailable' });
     }
-  });
+  }
 
-  server.on('upgrade', async (req, socket, head) => {
+  async function upgrade(req, socket, head) {
     socket.on('error', () => socket.destroy());
     try {
       const identity = req.url === '/ws' && (await authenticate(req));
@@ -158,7 +187,17 @@ export async function serveCodette({
     } catch {
       socket.destroy();
     }
-  });
+  }
+
+  function closeSockets() {
+    for (const ws of wss.clients) ws.terminate();
+    wss.close();
+  }
+  // A relay owns its listener, enrollment endpoints and legacy clients.
+  // It dispatches only the selected HTTP requests and upgrades here.
+  if (existing) return { request, upgrade, close: closeSockets };
+  server.on('request', request);
+  server.on('upgrade', upgrade);
   server.listen(port, hostname);
   await once(server, 'listening');
   const address = server.address();
@@ -166,8 +205,7 @@ export async function serveCodette({
     address,
     async close() {
       const closed = new Promise((resolve) => server.close(resolve));
-      for (const ws of wss.clients) ws.terminate();
-      wss.close();
+      closeSockets();
       server.closeAllConnections();
       await closed;
     },

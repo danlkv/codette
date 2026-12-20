@@ -34,13 +34,40 @@ free port. The link grants access to the workspace and agent for the lifetime
 of the host. Keep it private. The app clears the token from the URL and keeps
 it in the current tab for reloads.
 
-The local browser view reads files, Git changes and text from saved Claude
-conversations in this workspace. It can do this without starting an agent.
-For live chat use `codette chat`. The web server exposes ACP over `/ws` on the
-same mux as the terminal. The Svelte chat UI still uses the relay protocol.
+The browser shows the regular Codette app. Saved conversations, files and Git
+changes load over HTTP without starting an agent. Sending a message starts the
+agent and a live session over ACP on `/ws`, on the same mux as the terminal.
+Browsers and terminals can join the same live session and answer its
+questions. Open a saved Claude chat and send a message to continue it. The host
+uses that chat’s working directory, even after a restart.
+
+Choose **New session** to set a directory, agent and rendering preferences.
+The private link covers the launch directory and its subdirectories. Use
+`--no-dir-privacy` only if you intend to give the link access to other projects.
+Choose **Model** above the composer to load the agent’s model, effort and
+permission choices. Changing the model updates every device in that chat.
+You can also use `/model <value>`. Choose the agent before the first message.
+
+**Interrupt** cancels a turn. **Stop** closes the running session for everyone.
+Saved history comes from Claude’s project files and Codex’s session files;
+dashboard activity comes from Claude’s project files only. Sign in to the selected
+agent on the host before sending prompts.
 
 Omit `--local` to serve the local view alongside a registered relay connection.
 The local token only works on the loopback listener.
+
+## Remote ACP preview
+
+Run a registered host from the default directory for new chats. Use a relay and
+browser build from this branch. Open the relay URL and sign in as usual.
+Remote ACP is the default; the older client is still reachable with `?acp=0`.
+Remote ACP requires end-to-end encryption. Both URLs show the account’s saved
+sessions and dashboard.
+
+To try a handoff without a model call, run `codette --web --port 0 --agent demo`.
+Open the private local link and the remote ACP page. Type `ask` in either browser
+and answer in the other, or join with `codette chat` in the same directory.
+All three share one running session. Restarting the host ends its live sessions.
 
 ## Local chat
 
@@ -56,7 +83,11 @@ keeps running. Ctrl+C in the host terminal ends the session.
 | `codette` | `codette chat` in the same workspace | On |
 | `codette --socket work` | `codette chat --socket work` from any directory | On |
 
-Terminal clients share one ACP session per host. Relay chats are separate.
+The first `codette chat` starts a session and later chats join it. When the
+host has several live sessions, for example after a browser starts one, choose
+one with `codette chat --session ID`. Use `codette chat --agent codex` to join
+Codex on a host that defaults to Claude. Browsers share those sessions with
+the terminal.
 
 Local chat requires Unix and Node 22 or later. The host uses a hash of the
 workspace’s canonical path for automatic discovery. Named sockets live at
@@ -90,7 +121,7 @@ See [prototype limits](doc/acp-mux.implementation.md#running-the-prototype).
 **Server** (run on a VPS or any internet-reachable machine):
 
 ```sh
-cd server && npm install && node src/index.js
+npm ci --omit=dev && npm ci --prefix server && node server/src/index.js
 ```
 
 **Host** (run on the machine where Claude runs):

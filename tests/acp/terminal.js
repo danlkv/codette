@@ -4,13 +4,14 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 
-export function terminal(t, home, args, cwd = home) {
+export function terminal(t, home, args, cwd = home, env = {}) {
   const child = spawn(
     process.execPath,
     [fileURLToPath(new URL('../../host/index.js', import.meta.url)), ...args],
     {
       cwd,
       env: {
+        ...env,
         HOME: home,
         PATH: process.env.PATH,
         CLAUDE_CONFIG_DIR: home,

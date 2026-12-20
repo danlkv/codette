@@ -27,6 +27,7 @@ export class HostServerTransport {
   #onOpen;
   #onMessage;
   #onTakenOver;
+  #onDisconnect;
   #log;
   #timings;
   #current = null;
@@ -41,6 +42,7 @@ export class HostServerTransport {
     onOpen,
     onMessage,
     onTakenOver,
+    onDisconnect,
     log = () => {},
     timings = {},
   }) {
@@ -48,6 +50,7 @@ export class HostServerTransport {
     this.#onOpen = onOpen;
     this.#onMessage = onMessage;
     this.#onTakenOver = onTakenOver;
+    this.#onDisconnect = onDisconnect;
     this.#log = log;
     this.#timings = { ...DEFAULT_TIMINGS, ...timings };
   }
@@ -74,9 +77,9 @@ export class HostServerTransport {
     return this.#current?.ws?.readyState === WebSocket.OPEN;
   }
 
-  send(data) {
+  send(data, maxBuffered = Infinity) {
     const ws = this.#current?.ws;
-    if (ws?.readyState !== WebSocket.OPEN) return false;
+    if (ws?.readyState !== WebSocket.OPEN || ws.bufferedAmount > maxBuffered) return false;
     try {
       ws.send(typeof data === 'string' ? data : JSON.stringify(data));
       return true;
@@ -238,6 +241,7 @@ export class HostServerTransport {
 
   #clearAttempt(current) {
     if (!current) return;
+    this.#onDisconnect?.();
     current.abort?.abort();
     if (current.connectTimer) clearTimeout(current.connectTimer);
     if (current.heartbeatTimer) clearInterval(current.heartbeatTimer);

@@ -131,7 +131,8 @@ test(
       assert.equal(ws.protocol, 'acp');
       const client = await new CodetteClient(webSocketStream(ws), { cwd }).start();
       const [session] = await client.refresh();
-      return { client, handle: await client.attach(session.sessionId) };
+      // The first client creates the session. Later clients join it.
+      return { client, handle: session ? await client.attach(session.sessionId) : await client.create() };
     }
     const first = await joinWeb();
     const question = first.handle.prompt('question');
@@ -145,7 +146,8 @@ test(
     const again = await joinWeb();
     assert.equal(again.handle.id, first.handle.id);
     assert.deepEqual(again.client.pending.get(), []);
-    assert.match(JSON.stringify(again.handle.transcript.get()), /Selected color: blue/);
+    // A join delivers only later updates; saved history provides the rest.
+    assert.deepEqual(again.handle.transcript.get(), []);
     again.client.disconnect();
   },
 );
@@ -161,16 +163,17 @@ test(
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(url.href);
-    await expect(page.getByText('Local workspace')).toBeVisible();
-    assert.equal(new URL(page.url()).hash, '');
+    // The regular app opens the newest saved conversation.
+    await expect(page.getByText('Saved answer')).toBeVisible();
+    assert.doesNotMatch(new URL(page.url()).hash, /token/);
     await page.reload();
-    await page.getByRole('button', { name: 'Saved example' }).click({ timeout: 4000 });
+    await page.getByRole('button', { name: /Saved example/ }).click({ timeout: 4000 });
     await expect(page.getByText('Saved answer')).toBeVisible();
     if (!(await page.getByText(name).count())) await page.getByRole('button', { name: /Files/ }).click();
-    await page.getByText(name, { exact: true }).first().click({ timeout: 4000 });
+    await page.getByRole('button', { name, exact: true }).click({ timeout: 4000 });
     await expect(page.getByText('first version', { exact: false }).first()).toBeVisible();
     // Exercise the actual browser's Origin and subprotocol behavior separately
-    // from the Svelte read-only view.
+    // from the saved conversation view.
     const version = await page.evaluate(
       () =>
         new Promise((resolve, reject) => {
@@ -224,3 +227,44 @@ test('an imported listener closes only its own streams and forwards authenticate
   await web.close();
   await closed;
 });
+
+test(
+  'local HTTP and ACP use the same per-chat directory, names and dashboard scope',
+  { timeout: 15000 },
+  async (t) => {
+    const { home, cwd, origin, get, wsUrl, token } = await fixture(t);
+    const child = join(cwd, 'child');
+    await mkdir(child);
+    await writeFile(join(child, 'file.txt'), 'in child');
+    await symlink(home, join(cwd, 'outside'));
+    const headers = { Authorization: 'Bearer ' + token };
+    const ws = new WebSocket(wsUrl, ['acp', 'codette.' + token], { origin });
+    t.after(() => ws.terminate());
+    await once(ws, 'open');
+    const client = await new CodetteClient(webSocketStream(ws), { cwd }).start();
+    await assert.rejects(client.create({ cwd: join(cwd, 'outside') }), /unavailable/);
+    const chat = await client.create({ cwd: child });
+    const listed = (await (await get('')).json()).sessions.find((s) => s.id === chat.id);
+    assert.equal(listed.cwd, child);
+    assert.equal(listed.agentState, 'idle');
+    assert.equal((await (await get('/' + chat.id + '/file?path=file.txt')).json()).content, 'in child');
+    const dashboard = await fetch(origin + '/api/session_summaries?ids=' + id + ',' + other, { headers });
+    const { activity, sessions } = await dashboard.json();
+    assert.deepEqual(
+      activity.map((s) => s.id),
+      [id],
+    );
+    assert.deepEqual(
+      sessions.map((s) => s.id),
+      [id],
+    );
+    const url = origin + '/api/sessions/' + other;
+    assert.equal((await fetch(url, { method: 'DELETE', headers })).status, 404);
+    assert.equal(
+      (await fetch(url + '/name', { method: 'PUT', headers, body: JSON.stringify({ name: 'hidden' }) }))
+        .status,
+      404,
+    );
+    assert.equal((await fetch(origin + '/api/sessions/' + id, { method: 'DELETE' })).status, 401);
+  },
+);

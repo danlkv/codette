@@ -7,13 +7,6 @@ import katex from 'katex';
 
 const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-// Store htmlrender content out-of-band so DOMPurify can't strip it.
-// Content-keyed: same HTML always gets the same ID (prevents duplication
-// when renderMd is called multiple times for the same message).
-let _hrId = 0;
-export const htmlRenderStore = new Map();   // id → html
-const _hrContentKey = new Map();            // html → id
-
 function renderMath(tex, display) {
   try {
     return katex.renderToString(tex, { displayMode: display, throwOnError: false, output: 'html' });
@@ -58,42 +51,59 @@ marked.use({
   renderer: {
     code(token) {
       if (token.lang === 'mermaid') return `<div class="mermaid">${esc(token.text)}</div>`;
-      if (token.lang === 'htmlrender') {
-        let id = _hrContentKey.get(token.text);
-        if (!id) {
-          id = String(++_hrId);
-          _hrContentKey.set(token.text, id);
-          htmlRenderStore.set(id, token.text);
-        }
-        return `<div class="html-render-block" data-hrid="${id}"></div>`;
-      }
-      if (token.lang === 'sourcefile') {
-        const [pathLine, ...annotLines] = token.text.trim().split('\n');
-        const colonIdx = pathLine.lastIndexOf(':');
-        const hasRanges = colonIdx > 0 && /^\d/.test(pathLine.slice(colonIdx + 1));
-        const filePath = hasRanges ? pathLine.slice(0, colonIdx) : pathLine;
-        const ranges = hasRanges ? pathLine.slice(colonIdx + 1) : '';
-        const annotations = annotLines
-          .map(l => { const m = l.match(/^@(\d+)\s+(.*)/); return m ? { line: +m[1], text: m[2] } : null; })
-          .filter(Boolean);
-        const escAttr = s => esc(s).replace(/"/g, '&quot;');
-        const annAttr = annotations.length ? escAttr(JSON.stringify(annotations)) : '';
-        return `<div class="source-file-block"` +
-          ` data-path="${escAttr(filePath)}"` +
-          ` data-ranges="${escAttr(ranges)}"` +
-          (annAttr ? ` data-ann="${annAttr}"` : '') +
-          `></div>`;
-      }
       return false;
     },
   },
 });
 
-const DOMPURIFY_CONFIG = {
-  ADD_TAGS: ['div'],
-  ADD_ATTR: ['aria-hidden', 'data-path', 'data-ranges', 'data-ann', 'data-hrid'],
-};
-
 export function renderMd(text) {
-  return DOMPurify.sanitize(marked.parse(text || ''), DOMPURIFY_CONFIG);
+  return DOMPurify.sanitize(marked.parse(text || ''));
+}
+
+// Keep Markdown parsing (including reference definitions) scoped to the whole
+// message. Only top-level fences become interactive components. A nested fence
+// in a list or quote stays inside its Markdown container as ordinary code.
+export function messageBlocks(text) {
+  const blocks = [];
+  let prose = [];
+  function flush() {
+    if (!prose.length) return;
+    const html = DOMPurify.sanitize(marked.parser(prose));
+    if (html.trim()) blocks.push({ kind: 'prose', html });
+    prose = [];
+  }
+  for (const token of marked.lexer(text || '')) {
+    if (token.type !== 'code' || !['sourcefile', 'htmlrender', 'mermaid'].includes(token.lang)) {
+      prose.push(token);
+      continue;
+    }
+    flush();
+    // Marked also emits code tokens for unterminated fences. Never fetch a
+    // partial path or run partial HTML. Match the opening delimiter and length.
+    const raw = token.raw.trimEnd();
+    const opening = raw.split('\n', 1)[0];
+    const fence = opening.trimStart().match(/^`+|^~+/)?.[0];
+    const last = raw.slice(raw.lastIndexOf('\n') + 1);
+    if (!fence || !new RegExp('^ {0,3}' + fence[0] + '{' + fence.length + ',}$').test(last)) {
+      blocks.push({ kind: 'pending', lang: token.lang, text: token.text });
+    } else {
+      blocks.push({ kind: token.lang, text: token.text });
+    }
+  }
+  flush();
+  return blocks;
+}
+
+export function fileSpec(text) {
+  const [first, ...notes] = text.trim().split('\n');
+  const match = first.match(/^(.+):([0-9,-]+)$/);
+  const ranges = (match?.[2] ?? '').split(',').map(range => {
+    const [start, end = start] = range.split('-').map(Number);
+    return { start, end };
+  }).filter(r => r.start > 0 && r.end >= r.start);
+  const annotations = notes.flatMap(line => {
+    const m = line.match(/^@(\d+)\s+(.*)/);
+    return m ? [{ line: Number(m[1]), text: m[2] }] : [];
+  });
+  return { path: match?.[1] ?? first, ranges, annotations };
 }

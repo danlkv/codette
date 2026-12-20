@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-import { agent } from '@agentclientprotocol/sdk/experimental/v2';
+import { agent } from '@agentclientprotocol/sdk/experimental/v2/unstable';
 import { initialize } from '../shared/acp/session.js';
 
 // A local ACP peer for exercising the CLI without credentials or model calls.
 export function demoAgent() {
   let turn = 0;
+  let sessions = 0;
   return agent()
     .onRequest('initialize', () => ({ ...initialize, capabilities: { session: {} } }))
-    .onRequest('session/new', () => ({ sessionId: 'demo' }))
+    .onRequest('session/new', () => ({ sessionId: ++sessions === 1 ? 'demo' : 'demo-' + sessions }))
     .onRequest('session/prompt', async ({ params, client }) => {
       const { sessionId, prompt } = params;
       const messageId = String(++turn);
@@ -58,5 +59,6 @@ export function demoAgent() {
       await send({ sessionUpdate: 'state_update', state: 'idle' });
       return { messageId };
     })
+    .onRequest('session/close', () => ({}))
     .onNotification('session/cancel', () => {});
 }

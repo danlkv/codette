@@ -22,13 +22,13 @@ const binaryMime = new Map(
 );
 const maxDiff = 256 * 1024;
 
-function inside(root, path) {
+export function inside(root, path) {
   const rel = relative(root, path);
   return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
 }
 
 // Resolve the session on the host. The caller controls policy, never the request.
-export function createWorkspace({ cwdFor, extraRoots = [], unrestricted = false, local = false }) {
+export function createWorkspace({ cwdFor, extraRoots = [], unrestricted = false, local = false, root }) {
   function filePath({ sessionId, path }, directory = false) {
     const cwd = cwdFor(sessionId);
     if (local && !cwd) throw new Error('Unknown session');
@@ -77,7 +77,7 @@ export function createWorkspace({ cwdFor, extraRoots = [], unrestricted = false,
         maxBuffer,
       });
     // Git walks up the directory tree. A local token cannot authorize a parent repository.
-    if (local && realpathSync(git(['rev-parse', '--show-toplevel']).trim()) !== cwd)
+    if (local && !unrestricted && !inside(root ?? cwd, realpathSync(git(['rev-parse', '--show-toplevel']).trim())))
       throw new Error('Outside workspace repository');
     return git;
   }

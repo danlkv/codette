@@ -2,17 +2,15 @@
 <!-- Copyright 2026 Danylo Lykov -->
 
 <script>
-  import { tick } from 'svelte';
   import { slashRegistry, modelRegistry } from '../store.js';
   import { CODETTE_COMMANDS, SDK_MAPPED, modelArgs } from './commands.js';
-  let { agentId = 'claude', disabled = false, placeholder = 'Message Claude…', sendLabel = 'send', onSend, header } = $props();
+  let { agentId = 'claude', disabled = false, placeholder = 'Message Claude…', sendLabel = 'send', onSend, header, value = $bindable('') } = $props();
 
-  let value = $state('');
   let el = $state();
 
   // Suggestions = codette commands ∪ SDK-mapped commands (when the active
   // registry lacks them) ∪ active registry. See doc/main.spec.md.
-  let modelChoices = $derived(agentId === 'claude' ? modelArgs($modelRegistry) : []);
+  let modelChoices = $derived(agentId === 'claude' || $modelRegistry.length ? modelArgs($modelRegistry) : []);
   let slashCmds = $derived([
     ...CODETTE_COMMANDS.map(c => ({ cmd: c.cmd, desc: c.desc })),
     ...SDK_MAPPED.filter(c => !$slashRegistry.includes(c.cmd.slice(1)))
@@ -54,7 +52,7 @@
   function send() {
     const text = value.trim();
     if (!text) return;
-    const clearFn = async () => { value = ''; await tick(); resize(); };
+    const clearFn = () => { value = ''; };
     onSend?.(text, clearFn);
   }
 
@@ -73,6 +71,9 @@
     }
     if (e.key === 'Enter' && !e.shiftKey && !isPhone) { e.preventDefault(); send(); }
   }
+
+  // The parent may change the value, e.g. clear a sent draft.
+  $effect(() => { value; resize(); });
 
   function resize() {
     if (!el) return;

@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The first profile supports messages, tool calls and foreground state. Store complete
-// messages so a late join never starts with an append to an unknown message.
+// A client's live transcript: complete messages and tool calls keyed by ID,
+// plus the latest state. Other update kinds do not change the transcript.
 export class SessionView {
   state = { sessionUpdate: 'state_update', state: 'idle' };
   messages = new Map();
-  replayable = true;
 
   apply(update) {
     const { sessionUpdate: kind, messageId, content } = update;
     const key = update.toolCallId != null ? 'tool:' + update.toolCallId : 'message:' + messageId;
     if (kind === 'state_update') {
       this.state = update;
-      if (update.background?.length) this.replayable = false;
     } else if (['user_message', 'agent_message', 'agent_thought'].includes(kind)) {
       const previous = this.messages.get(key);
       this.messages.set(key, { ...previous, ...update, content: content ?? previous?.content ?? [] });
@@ -34,18 +32,6 @@ export class SessionView {
           ? { ...previous, ...update }
           : { ...previous, content: [...(previous.content ?? []), content] },
       );
-    } else if (
-      ![
-        'replay_complete',
-        'notice',
-        'usage_update',
-        'session_info_update',
-        'config_option_update',
-        'available_commands_update',
-      ].includes(kind)
-    ) {
-      // Never claim complete history for a kind we cannot reconstruct.
-      this.replayable = false;
     }
   }
 }

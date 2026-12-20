@@ -3,6 +3,7 @@ import { createInterface, clearLine, cursorTo } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { formDraft } from './form.js';
 import { openSession } from './connection.js';
+import { savedMessages } from './saved.js';
 
 const commands = '/status   /pending   /answer REQUEST VALUE   /decline REQUEST   /cancel   /help   /quit';
 
@@ -57,6 +58,15 @@ function chat({ client, session, cwd }, options) {
   if (session.agentId === 'demo')
     line('Offline demo. Type ask for a permission, question for a form, or any other text to echo.');
   line(commands);
+  // Joining delivers only later updates, so print the saved ones first.
+  for (const [key, { kind, text }] of savedMessages(session.id)) {
+    if (kind === 'tool') {
+      line('[tool] ' + text);
+      continue;
+    }
+    line((kind === 'agent' ? 'agent > ' : 'prompt > ') + text);
+    seen.set(key, { content: [{ type: 'text', text }] });
+  }
 
   const off = [
     session.notice.subscribe((text) => {
@@ -92,8 +102,8 @@ function chat({ client, session, cwd }, options) {
       }
     }),
     session.state.subscribe((state) => {
-      if (state === 'disconnected') {
-        line('Disconnected from the host.');
+      if (state === 'disconnected' || state === 'stopped') {
+        line(state === 'stopped' ? 'Session stopped.' : 'Disconnected from the host.');
         rl.close();
       } else if (state === 'idle' && active) line('[idle]');
     }),
@@ -163,8 +173,9 @@ export async function runChat(args, { embedded = false } = {}) {
     options: {
       help: { type: 'boolean', short: 'h' },
       socket: { type: 'string' },
+      session: { type: 'string' },
+      agent: { type: 'string' },
       ...(embedded && {
-        agent: { type: 'string' },
         cwd: { type: 'string' },
         mux: { type: 'string' },
       }),
@@ -174,7 +185,7 @@ export async function runChat(args, { embedded = false } = {}) {
     return console.log(
       embedded
         ? 'npm run cli -- [--agent claude|codex|demo] [--cwd DIR] [--mux local|unix:NAME]'
-        : 'Usage: codette chat [--socket NAME]\nJoin the host in this workspace or a named socket.',
+        : 'Usage: codette chat [--socket NAME] [--agent NAME] [--session ID]\nJoin the host in this workspace or a named socket.\nWith several live sessions, choose one with --session.',
     );
   if (embedded && values.socket === undefined) values.mux ??= process.env.CODETTE_MUX ?? 'local';
   const connection = await openSession(values);

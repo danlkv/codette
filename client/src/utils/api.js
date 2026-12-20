@@ -9,6 +9,19 @@ import { wtrace } from './trace.js';
 import { encrypt, encryptDet, packParam, decrypt } from './crypto.js';
 import { authFetch } from './auth-refresh.js';
 
+// The relay serves both browser versions. ACP is the default; the older
+// client runs when the URL carries `?acp=0`. Local mode has its own path and
+// does not set this flag.
+export const remoteAcp = typeof document === 'undefined'
+  ? false
+  : document.querySelector('meta[name="codette-mode"]')?.content !== 'local'
+    && new URLSearchParams(location.search).get('acp') !== '0';
+function read(url, token) {
+  if (remoteAcp && (!_encKey || !_nonceKey)) throw new Error('Sign in to restore encryption keys');
+  const headers = remoteAcp ? { 'X-Codette-Protocol': 'acp' } : {};
+  return authFetch(url, { headers }, token);
+}
+
 // ── E2E key state (set by App.svelte effect) ─────────────────────────────────
 let _encKey = null, _nonceKey = null;
 
@@ -53,19 +66,14 @@ export async function fetchFile(sessionId, path, token) {
   const url = enc
     ? `/api/sessions/${encodeURIComponent(sessionId)}/file?enc_path=${encodeURIComponent(enc)}`
     : `/api/sessions/${encodeURIComponent(sessionId)}/file?path=${encodeURIComponent(path)}`;
-  const res = await authFetch(url, {}, token);
+  const res = await read(url, token);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return decryptResponse(await res.json());
 }
 
-/**
- * Fetch session history lines.
- * Returns { lines, totalLines, incremental }.
- * Throws on network/HTTP failure.
- */
 export async function fetchSessions(token) {
   wtrace('client', 'server', 'list_sessions');
-  const res = await authFetch('/api/sessions', {}, token);
+  const res = await read('/api/sessions', token);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return decryptResponse(await res.json());
 }
@@ -81,6 +89,7 @@ export async function deleteSession(sessionId, token) {
   }
   const res = await authFetch(url, { method: 'DELETE' }, token);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (res.status !== 204 && _encKey) await decryptResponse(await res.json());
 }
 
 export async function setSessionName(sessionId, name, token) {
@@ -99,6 +108,7 @@ export async function setSessionName(sessionId, name, token) {
     body,
   }, token);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (res.status !== 204 && _encKey) await decryptResponse(await res.json());
 }
 
 export async function fetchHistory(sessionId, { offset = null, limit = null } = {}, token) {
@@ -107,7 +117,7 @@ export async function fetchHistory(sessionId, { offset = null, limit = null } = 
   if (offset != null) p.set('offset', offset);
   if (limit  != null) p.set('limit',  limit);
   const qs = p.size ? '?' + p : '';
-  const res = await authFetch(`/api/sessions/${encodeURIComponent(sessionId)}/history${qs}`, {}, token);
+  const res = await read(`/api/sessions/${encodeURIComponent(sessionId)}/history${qs}`, token);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const json = await res.json();
   // Under e2e, response is { nonce, ciphertext, incremental }; decrypt inner, keep metadata.
@@ -131,7 +141,7 @@ export async function listDir(sessionId, path, token) {
   const url = enc
     ? `/api/sessions/${encodeURIComponent(sessionId)}/fs?enc_path=${encodeURIComponent(enc)}`
     : `/api/sessions/${encodeURIComponent(sessionId)}/fs?path=${encodeURIComponent(path)}`;
-  const res = await authFetch(url, {}, token);
+  const res = await read(url, token);
   if (!res.ok) {
     const text = await res.text().catch(() => '');
     throw new Error(`HTTP ${res.status}: ${text}`);
@@ -141,14 +151,14 @@ export async function listDir(sessionId, path, token) {
 
 export async function fetchGitStatus(sessionId, token) {
   wtrace('client', 'server', 'git_status', sessionId);
-  const res = await authFetch(`/api/sessions/${encodeURIComponent(sessionId)}/git/status`, {}, token);
+  const res = await read(`/api/sessions/${encodeURIComponent(sessionId)}/git/status`, token);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return decryptResponse(await res.json());
 }
 
 export async function fetchGitLog(sessionId, token) {
   wtrace('client', 'server', 'git_log', sessionId);
-  const res = await authFetch(`/api/sessions/${encodeURIComponent(sessionId)}/git/log`, {}, token);
+  const res = await read(`/api/sessions/${encodeURIComponent(sessionId)}/git/log`, token);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return decryptResponse(await res.json());
 }
@@ -156,7 +166,7 @@ export async function fetchGitLog(sessionId, token) {
 export async function fetchGitDiff(sessionId, commit, token) {
   wtrace('client', 'server', 'git_diff', sessionId);
   const url = `/api/sessions/${encodeURIComponent(sessionId)}/git/diff?commit=${encodeURIComponent(commit)}`;
-  const res = await authFetch(url, {}, token);
+  const res = await read(url, token);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return decryptResponse(await res.json());
 }
@@ -167,7 +177,7 @@ export async function fetchGitFileDiff(sessionId, file, token) {
   const url = enc
     ? `/api/sessions/${encodeURIComponent(sessionId)}/git/file-diff?enc_path=${encodeURIComponent(enc)}`
     : `/api/sessions/${encodeURIComponent(sessionId)}/git/file-diff?path=${encodeURIComponent(file)}`;
-  const res = await authFetch(url, {}, token);
+  const res = await read(url, token);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return decryptResponse(await res.json());
 }

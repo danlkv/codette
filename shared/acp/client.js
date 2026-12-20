@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { client } from '@agentclientprotocol/sdk/experimental/v2';
+import { client } from '@agentclientprotocol/sdk/experimental/v2/unstable';
 import { SessionView, initialize, cancelled, formCancelled } from './session.js';
 import { validForm } from './form.js';
 
@@ -35,11 +35,14 @@ export class CodetteClient {
     this.agentId = agentId;
     this.#connection = client()
       .onNotification('session/update', ({ params }) => {
-        this.#session(params.sessionId).update(params.update);
+        const session = this.#session(params.sessionId);
+        if (params.update._meta?.['codette/stopped']) {
+          this.#sessions.delete(params.sessionId);
+          this.sessions.set(this.sessions.get().filter((s) => s.sessionId !== params.sessionId));
+          session.state.set('stopped');
+        } else session.update(params.update);
       })
-      .onRequest('session/request_permission', (context) =>
-        this.#ask('session/request_permission', context),
-      )
+      .onRequest('session/request_permission', (context) => this.#ask('session/request_permission', context))
       .onRequest('elicitation/create', (context) => this.#ask('elicitation/create', context))
       .connect(target);
     this.#connection.signal.addEventListener('abort', () => {
@@ -49,39 +52,68 @@ export class CodetteClient {
     });
   }
 
+  get cwd() {
+    return this.#cwd;
+  }
+
   async start() {
-    const result = await this.#connection.agent.request('initialize', initialize);
+    const result = await this.#connection.agent.request('initialize', {
+      ...initialize,
+      ...(this.agentId && { _meta: { 'codette/agentId': this.agentId } }),
+    });
     if (result.protocolVersion !== 2 || !result.capabilities?.session) {
       this.disconnect();
       throw new Error('Expected ACP v2 session support');
     }
+    this.canConfigure = Boolean(result.capabilities.session.options);
     this.agentId ??= result._meta?.['codette/agentId'];
+    this.#cwd ??= result._meta?.['codette/cwd'];
     return this;
   }
 
   async refresh() {
-    const { sessions } = await this.#connection.agent.request('session/list', { cwd: this.#cwd });
+    const { sessions } = await this.#connection.agent.request('session/list', {});
     this.sessions.set(sessions.map((s) => ({ ...s, agentId: this.agentId })));
     return this.sessions.get();
   }
 
-  async create() {
-    const { sessionId } = await this.#connection.agent.request('session/new', { cwd: this.#cwd });
-    return this.#session(sessionId).handle;
+  async options({ cwd = this.#cwd, sessionId } = {}) {
+    if (!this.canConfigure) return {};
+    return this.#connection.agent.request('session/options', { cwd, sessionId });
   }
 
-  async attach(sessionId, { cwd = this.#cwd } = {}) {
+  async create({ cwd = this.#cwd, settings = {}, configOptions = [] } = {}) {
+    const result = await this.#connection.agent.request('session/new', {
+      cwd,
+      ...(configOptions.length && { configOptions }),
+      _meta: {
+        'codette/inlineFiles': settings.inlineFiles !== false,
+        'codette/htmlRender': settings.htmlRender !== false,
+      },
+    });
+    return this.#session(result.sessionId).configure(result);
+  }
+
+  // Joins the host's live session, or creates it if there is none. Two
+  // clients that call this at the same time get the same session.
+  async open() {
+    const result = await this.#connection.agent.request('session/new', {
+      cwd: this.#cwd,
+      _meta: { 'codette/shared': true },
+    });
+    if (result._meta?.['codette/existing']) return this.attach(result.sessionId);
+    return this.#session(result.sessionId).configure(result);
+  }
+
+  async attach(
+    sessionId,
+    { cwd = this.sessions.get().find((s) => s.sessionId === sessionId)?.cwd ?? this.#cwd } = {},
+  ) {
     if (this.#sessions.has(sessionId) || this.#joining.has(sessionId)) throw new Error('Already attached');
     this.#joining.add(sessionId);
     try {
-      await this.#connection.agent.request('session/resume', {
-        cwd,
-        sessionId,
-        replayFrom: { type: 'start' },
-      });
-      const session = this.#session(sessionId);
-      if (!session.replayed) throw new Error('Incomplete history replay');
-      return session.handle;
+      const result = await this.#connection.agent.request('session/resume', { cwd, sessionId });
+      return this.#session(sessionId).configure(result);
     } catch (error) {
       this.#sessions.delete(sessionId);
       throw error;
@@ -99,6 +131,9 @@ export class CodetteClient {
     const view = new SessionView();
     const state = live('idle');
     const notice = live(null);
+    const configOptions = live([]);
+    const availableCommands = live([]);
+    const usage = live(null);
     const transcript = live([]);
     const agent = this.#connection.agent;
     const active = () => {
@@ -106,9 +141,16 @@ export class CodetteClient {
     };
     const session = {
       state,
-      replayed: false,
+      configure(result) {
+        if (result.configOptions) configOptions.set(result.configOptions);
+        if (result.availableCommands) availableCommands.set(result.availableCommands);
+        return session.handle;
+      },
       update(update) {
-        if (update.sessionUpdate === 'replay_complete') session.replayed = true;
+        if (update.sessionUpdate === 'config_option_update') configOptions.set(update.configOptions);
+        if (update.sessionUpdate === 'available_commands_update')
+          availableCommands.set(update.availableCommands);
+        if (update.sessionUpdate === 'usage_update') usage.set({ ...usage.get(), ...update });
         view.apply(update);
         if (update.sessionUpdate === 'notice')
           notice.set([update.title, update.description].filter(Boolean).join(' '));
@@ -125,6 +167,22 @@ export class CodetteClient {
         state,
         transcript,
         notice,
+        configOptions,
+        availableCommands,
+        usage,
+        async setConfig(configId, value) {
+          active();
+          return agent.request('session/set_config_option', {
+            sessionId: id,
+            configId,
+            type: typeof value === 'boolean' ? 'boolean' : 'id',
+            value,
+          });
+        },
+        async stop() {
+          active();
+          return agent.request('session/close', { sessionId: id, _meta: { 'codette/stop': true } });
+        },
         async prompt(text) {
           active();
           return agent.request('session/prompt', { sessionId: id, prompt: [{ type: 'text', text }] });
@@ -165,7 +223,8 @@ export class CodetteClient {
     if (form && (params.mode !== 'form' || !params.sessionId)) return formCancelled;
     if (signal.aborted) return cancellation;
     const id = ++this.#nextRequest;
-    const { promise, resolve } = Promise.withResolvers();
+    let resolve;
+    const promise = new Promise((done) => (resolve = done));
     const publish = () => this.pending.set(Array.from(this.#pending.values(), (p) => p.public));
     const cancel = () => finish(cancellation);
     const finish = (outcome) => {

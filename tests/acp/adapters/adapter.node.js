@@ -36,10 +36,10 @@ for (const name of ['claude', 'codex']) {
       assert.deepEqual(sessions, []);
       const { sessionId } = await conn.agent.request('session/new', { cwd });
       events.length = 0;
-      await conn.agent.request('session/resume', { sessionId, cwd, replayFrom: { type: 'start' } });
+      // Codette joins without a replay: saved history provides earlier messages.
+      await conn.agent.request('session/resume', { sessionId, cwd });
       const kinds = events.filter((e) => e.sessionId === sessionId).map((e) => e.update.sessionUpdate);
-      assert.equal(kinds.filter((k) => k === 'replay_complete').length, 1);
-      assert.ok(kinds.indexOf('state_update') > kinds.indexOf('replay_complete'));
+      assert.equal(kinds.includes('replay_complete'), false);
       await conn.agent.request('session/close', { sessionId });
       conn.close();
     },

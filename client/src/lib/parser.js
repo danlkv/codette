@@ -3,6 +3,7 @@
 
 import { get } from 'svelte/store';
 import { toolSummary } from '../utils/tools.js';
+import { activeBranch } from '../chat/branch.js';
 
 /**
  * createParser({ messages, currentSessionId, lastCost, lastUsage })
@@ -13,6 +14,9 @@ import { toolSummary } from '../utils/tools.js';
  * - applyLines(lines): process a batch atomically; returns the resulting messages array
  *   (caller should call messages.set(result)).
  * - resetTurnState / finalizeIncomplete: lifecycle helpers for callers.
+ *
+ * A message from a saved Claude record carries `key`: the ID the live ACP stream
+ * uses for the same message ('msg:' + message id or uuid, 'tool:' + tool use id).
  */
 export function createParser({ messages, currentSessionId, lastCost, lastUsage, lastContextUsage, onContextWindow, slashRegistry = null }) {
   // Per-turn streaming state
@@ -46,7 +50,7 @@ export function createParser({ messages, currentSessionId, lastCost, lastUsage, 
   }
 
   function commitTool(b) {
-    const base = { id: uid(), role: 'tool', toolId: b.id, name: b.name, input: b.input };
+    const base = { id: uid(), key: 'tool:' + b.id, role: 'tool', toolId: b.id, name: b.name, input: b.input };
     if (b.name === 'AskUserQuestion') {
       mutMsg(ms => [...ms, { ...base, kind: 'question', questions: b.input?.questions ?? [] }]);
     } else if (b.name === 'TodoWrite') {
@@ -100,7 +104,7 @@ export function createParser({ messages, currentSessionId, lastCost, lastUsage, 
         return;
       }
       if (typeof content === 'string' && content.trim()) {
-        mutMsg(ms => [...ms, { id: uid(), role: 'user', text: content, ts: ev.timestamp ?? null }]);
+        mutMsg(ms => [...ms, { id: uid(), ...(ev.uuid && { key: 'msg:' + ev.uuid }), role: 'user', text: content, ts: ev.timestamp ?? null }]);
       } else if (Array.isArray(content)) {
         const RESULT_CAP = 2000;
         const results = content
@@ -116,7 +120,7 @@ export function createParser({ messages, currentSessionId, lastCost, lastUsage, 
         if (results.length) mutMsg(ms => ms.map(m => {
           const r = results.find(r => r.id === m.toolId);
           if (!(m.role === 'tool' && r)) return m;
-          const update = { ...m, running: false, result: r.result };
+          const update = { ...m, running: false, failed: r.isError, result: r.result };
           // Infer permission outcome for interactive tools when replaying history.
           // tool_result with is_error means denied; otherwise approved.
           if (m.kind === 'plan' || m.kind === 'question') {
@@ -179,7 +183,7 @@ export function createParser({ messages, currentSessionId, lastCost, lastUsage, 
           }
           liveClaudeId = claudeId;
           liveUid = uid();
-          mutMsg(ms => [...ms, { id: liveUid, role: 'assistant', text, streaming: live, ts: ev.timestamp ? new Date(ev.timestamp).getTime() : Date.now() }]);
+          mutMsg(ms => [...ms, { id: liveUid, ...(claudeId && { key: 'msg:' + claudeId }), role: 'assistant', text, streaming: live, ts: ev.timestamp ? new Date(ev.timestamp).getTime() : Date.now() }]);
         }
       }
 
@@ -253,24 +257,13 @@ export function createParser({ messages, currentSessionId, lastCost, lastUsage, 
     }
   }
 
-  // Process lines atomically; returns the resulting messages array.
+  // Process the lines of a saved conversation atomically, dropping branches
+  // abandoned by a rewind; returns the resulting messages array.
   // Caller should call messages.set(result).
   function applyLines(lines) {
     _batch = [];
     resetTurnState();
-    // Debug: tally event types and assistant stop_reasons
-    const tally = {}; const asstReasons = {};
-    for (const line of lines) {
-      try {
-        const ev = JSON.parse(line);
-        tally[ev.type] = (tally[ev.type] ?? 0) + 1;
-        if (ev.type === 'assistant') {
-          const sr = ev.message?.stop_reason ?? 'null/absent';
-          asstReasons[sr] = (asstReasons[sr] ?? 0) + 1;
-        }
-      } catch {}
-    }
-    for (const line of lines) parseLine(line, false);
+    for (const line of activeBranch(lines)) parseLine(line, false);
     finalizeIncomplete();
     const batch = _batch;
     _batch = null;

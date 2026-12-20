@@ -8,9 +8,21 @@
   import { THEME_PAIRS } from './utils/highlight.js';
   import { getAccounts, saveAccounts, saveSettings, storeEncKeys, loadEncKeys, deleteEncKey } from './utils/storage.js';
   import { deriveKey, deriveNonceKey } from './utils/crypto.js';
-  import { setE2EKeys, clearE2EKeys } from './utils/api.js';
+  import { setE2EKeys, clearE2EKeys, remoteAcp } from './utils/api.js';
   import { configureAuthRefresh, clearAuthRefresh } from './utils/auth-refresh.js';
   import { wtrace } from './utils/trace.js';
+
+  // The local host marks its page and opens it with a private link,
+  // #token=…. Keep the token for this tab and remove it from the address.
+  const local = document.querySelector('meta[name="codette-mode"]')?.content === 'local';
+  const localToken = local ? (() => {
+    const fromLink = new URLSearchParams(location.hash.slice(1)).get('token');
+    if (fromLink) {
+      sessionStorage.setItem('codette.local', fromLink);
+      history.replaceState(null, '', location.pathname);
+    }
+    return fromLink ?? sessionStorage.getItem('codette.local');
+  })() : null;
 
   // username → { encKey, nonceKey, authKey }. Restored from IndexedDB on page load.
   const encKeys = new Map();
@@ -63,11 +75,11 @@
     void encKeyVersion;
     return encKeys.get(accounts[activeIdx]?.username)?.encKey ?? null;
   });
-  // True once keys are loaded and active account had keys but they're missing now.
+  // An ACP tab must restore its encryption keys before any remote reads.
   const needsReauth = $derived.by(() => {
     void encKeyVersion;
     if (!keysLoaded) return false; // don't flash login while loading
-    return false; // keys are always derived from password at login; no separate reauth needed
+    return remoteAcp && !activeEncKey;
   });
 
   // Restore key pairs from IndexedDB on startup.
@@ -134,8 +146,8 @@
     persist();
   }
 
-  // Sync e2e keys + token refresh config whenever active account or keys change.
-  $effect(() => {
+  // Install account keys before the chat layout starts its first HTTP read.
+  $effect.pre(() => {
     void encKeyVersion;
     const username = accounts[activeIdx]?.username;
     const keys = encKeys.get(username);
@@ -231,7 +243,13 @@
 
 </script>
 
-{#if token && !needsReauth}
+{#if local}
+  {#if localToken}
+    <ChatLayout token={localToken} local keysLoaded={true} />
+  {:else}
+    <p class="local-missing">Open the private link printed by the running Codette host.</p>
+  {/if}
+{:else if token && !needsReauth}
   {#key activeIdx}
     <ChatLayout {token} {accounts} {activeIdx}
       encKey={activeEncKey} {keysLoaded}
@@ -362,6 +380,7 @@
   :global(.high-contrast) :global(.tool) { border: none; }
   :global(.high-contrast) :global(.prose hr) { border-top: 1px solid var(--text-dim); }
 
+  .local-missing { margin: auto; padding: 24px; color: var(--text-muted); text-align: center; }
   .account-overlay {
     position: fixed; inset: 0; background: rgba(0,0,0,.6);
     display: flex; align-items: center; justify-content: center; z-index: 200;

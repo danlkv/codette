@@ -49,7 +49,7 @@ test('new session sends the chosen agent and does not carry over a queued model'
     });
     socket.send(JSON.stringify({ type: 'host_status', connected: true }));
   });
-  await page.goto('http://localhost/');
+  await page.goto('http://localhost/?acp=0');
   const start = page.getByRole('button', { name: 'Start', exact: true });
   const add = page.getByTitle('New session');
   const input = page.locator('textarea');
@@ -63,7 +63,7 @@ test('new session sends the chosen agent and does not carry over a queued model'
   await add.click();
   await page.getByRole('button', { name: 'Codex', exact: true }).click();
   await start.click();
-  await expect(page.locator('.dot.ai')).toHaveText('Codex');
+  await expect(page.locator('.dot.ai')).toHaveAttribute('title', 'Codex');
   await input.fill('test message');
   await input.press('Enter');
   await expect.poll(() => sent.length).toBe(1);
