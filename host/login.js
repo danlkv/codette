@@ -21,8 +21,10 @@ function openBrowser(url) {
   const cmd = process.platform === 'darwin' ? 'open'
     : process.platform === 'win32' ? 'start'
     : 'xdg-open';
+  // A missing opener (headless server) fails asynchronously with an 'error'
+  // event; without a listener it would crash the login. The URL is printed.
   try {
-    spawn(cmd, [url], { detached: true, stdio: 'ignore' }).unref();
+    spawn(cmd, [url], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
   } catch { /* OK — user will use the printed URL */ }
 }
 
