@@ -273,7 +273,8 @@ export function mountHostEnrollmentRoutes(app, { serverIssuer, verifyIdToken, ex
 
     if (status) return res.json({ status });
 
-    return res.json({ status: 'expired' });
+    // Not started yet: the CLI polls before the browser opens /register/start.
+    return res.status(404).json({ status: 'unknown' });
   });
 
   // ── GET /auth/username-available/:name ───────────────────────────────────────
