@@ -3,7 +3,7 @@
 
 <script>
   import { onMount, onDestroy, untrack } from 'svelte';
-  import { get } from 'svelte/store';
+  import { get, readable } from 'svelte/store';
 
   import { makeInlineFilePrompt, HTML_RENDER_PROMPT } from '../../../shared/prompts.js';
   import { messages, lastCost, lastUsage, lastContextUsage, hostStatus, wsOk, colorScheme, highContrast, vibrateOnDone, fontStyle, syntaxTheme, accentColor,
@@ -48,6 +48,8 @@
     onLogout: () => onLogout?.(),
   });
   const { agents, hostCwd, sendPending } = backend;
+  // Only the ACP backend has an outbox.
+  const outbox = backend.outbox ?? readable([]);
   const { title: sessionTitle, hasMore: hasMoreHistory } = backend.history;
 
   // Connect once keys are loaded from IndexedDB (or confirmed absent).
@@ -455,6 +457,23 @@
       <div class="chat-main" class:hidden={fileViewPath || diffViewCommit || diffViewFile}>
         <MessageList agentLabel={activeAgentName} hostStatus={$hostStatus} {historyLoading} sessionId={$currentSessionId} {token} onOpenFile={path => handleFileOpen({ path })} hasMoreHistory={$hasMoreHistory} onLoadEarlier={() => backend.history.loadEarlier()} onRespond={(...a) => backend.respond(...a)} />
       </div>
+      {#if $outbox.length}
+        <!-- Not part of the transcript: the agent has not read these yet. -->
+        <ul class="outbox" aria-label="Messages waiting for the agent">
+          {#each $outbox as m (m.key)}
+            <li class:failed={m.error}>
+              <span class="outbox-text">{m.text}</span>
+              {#if m.error}
+                <span class="outbox-state">{m.error}</span>
+                <button onclick={() => backend.retryOutbox(m.key)}>Retry</button>
+                <button onclick={() => { const text = backend.editOutbox(m.key); if (text != null) drafts[draftKey] = text; }}>Edit</button>
+              {:else}
+                <span class="outbox-state">waiting for the agent</span>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
       <div class="ctx-shell" class:ctx-open={ctxBarOpen}
         style={$lastContextUsage ? `--ctx-pct:${Math.min(100, $lastContextUsage.used / $lastContextUsage.total * 100).toFixed(1)}%` : '--ctx-pct:0%'}>
         <div class="ctx-above">
@@ -629,6 +648,19 @@
   .model-toggle:hover, .model-toggle[aria-expanded="true"] { text-decoration: underline; }
   .ctx-sep { color: var(--border); margin: 0 2px; }
   .ctx-dim { font-style: italic; }
+
+  .outbox {
+    list-style: none; margin: 0; padding: 4px 12px; display: flex; flex-direction: column; gap: 4px;
+    border-top: 1px solid var(--border); background: var(--bg-secondary);
+  }
+  .outbox li { display: flex; align-items: baseline; gap: 8px; min-width: 0; color: var(--text-muted); }
+  .outbox-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .outbox-state { flex: none; font-size: 0.85em; font-style: italic; color: var(--text-dim); }
+  .outbox li.failed .outbox-state { color: var(--accent); font-style: normal; }
+  .outbox button {
+    flex: none; background: none; border: 1px solid var(--border); border-radius: 4px;
+    color: var(--text); cursor: pointer; padding: 0 6px; font: inherit; font-size: 0.85em;
+  }
 
   .ctx-strip {
     position: absolute; left: 0; top: 0; bottom: 0; width: 16px;

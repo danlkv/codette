@@ -66,6 +66,12 @@ export function createSession(ws, initialId = null) {
   const usage = writable(null);
   const hasMore = writable(false);
   const busy = writable(false); // true while the session is being created
+  // Messages sent but not yet taken by the agent, in send order. The agent
+  // takes a mid-turn message only at its next step; its user_message then
+  // appears in the transcript where the agent read it.
+  const outbox = writable([]);
+  let outboxCount = 0;
+  let usersSeen = new Set(); // user_message IDs already matched against the outbox
 
   let id = initialId;
   let saved = { messages: [], lines: [], start: 0, files: null };
@@ -170,7 +176,10 @@ export function createSession(ws, initialId = null) {
     }
     off = [
       next.terminals?.subscribe(value => { terminals = value; render(); }),
-      next.transcript.subscribe(render),
+      next.transcript.subscribe((items) => {
+        taken(items);
+        render();
+      }),
       next.configOptions?.subscribe(configOptions.set),
       next.availableCommands?.subscribe(commands.set),
       next.usage?.subscribe(usage.set),
@@ -216,6 +225,45 @@ export function createSession(ws, initialId = null) {
     }
   }
 
+  const dropOutbox = (key) => outbox.update((list) => list.filter((m) => m.key !== key));
+  const textOf = (item) => (item.content ?? []).map((block) => block.text ?? '').join('');
+
+  // A user_message shows that the agent took a message. ACP v2 lets an agent
+  // answer the prompt later, at the end of the turn. Each new user_message
+  // takes the oldest sent message with the same text.
+  function taken(items) {
+    for (const item of items) {
+      if (item.sessionUpdate !== 'user_message' || usersSeen.has(item.messageId)) continue;
+      const text = textOf(item);
+      const entry = get(outbox).find((m) => m.sent && !m.error && m.text === text);
+      if (!entry) continue;
+      usersSeen.add(item.messageId);
+      dropOutbox(entry.key);
+    }
+  }
+
+  // Resolves once the agent took the message; a failure stays on the entry.
+  async function deliver(entry) {
+    try {
+      const target = await ready(entry.options);
+      for (const option of entry.options?.configOptions ?? []) {
+        if (
+          target.configOptions.get().find((o) => o.configId === option.configId)?.currentValue !==
+          option.value
+        )
+          await target.setConfig(option.configId, option.value);
+      }
+      for (const item of target.transcript.get())
+        if (item.sessionUpdate === 'user_message') usersSeen.add(item.messageId);
+      outbox.update((list) => list.map((m) => (m.key === entry.key ? { ...m, sent: true } : m)));
+      await target.prompt(entry.text);
+      dropOutbox(entry.key);
+    } catch (error) {
+      // A message the agent already took stays taken.
+      outbox.update((list) => list.map((m) => (m.key === entry.key ? { ...m, error: error.message } : m)));
+    }
+  }
+
   // The live handle for a prompt: creates or joins the session as needed.
   async function ready(options = {}) {
     if (!id) await (creating ??= start(options).finally(() => (creating = null)));
@@ -235,6 +283,7 @@ export function createSession(ws, initialId = null) {
     title,
     hasMore,
     busy,
+    outbox,
     state: null, // agent activity: 'idle' | 'running' | …; null when not joined
     get id() {
       return id;
@@ -256,22 +305,30 @@ export function createSession(ws, initialId = null) {
       if (wanted && id && !handle && ws.isLive(id) && !joining && phase !== 'failed') join().catch(() => {});
     },
 
-    // Submissions keep their order. A new session is created once.
+    // A message leaves the composer at once and waits in the outbox until the
+    // agent takes it. A new session is created once.
     async submit(text, options, accepted) {
-      try {
-        const target = await ready(options);
-        for (const option of options?.configOptions ?? []) {
-          if (
-            target.configOptions.get().find((o) => o.configId === option.configId)?.currentValue !==
-            option.value
-          )
-            await target.setConfig(option.configId, option.value);
-        }
-        await target.prompt(text);
-        accepted?.();
-      } catch (error) {
-        note(error.message);
-      }
+      const entry = { key: 'out-' + ++outboxCount, text, options };
+      outbox.update((list) => [...list, entry]);
+      accepted?.();
+      await deliver(entry);
+    },
+
+    // Sends a failed outbox message again.
+    async retry(key) {
+      const entry = get(outbox).find((m) => m.key === key);
+      if (!entry?.error) return;
+      const { error: _, ...again } = entry;
+      outbox.update((list) => list.map((m) => (m.key === key ? again : m)));
+      await deliver(again);
+    },
+
+    // Takes a failed outbox message back for editing.
+    edit(key) {
+      const entry = get(outbox).find((m) => m.key === key);
+      if (!entry?.error) return null;
+      dropOutbox(key);
+      return entry.text;
     },
 
     async respond(key, allow, opts = {}) {

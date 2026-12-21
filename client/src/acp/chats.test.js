@@ -42,7 +42,10 @@ function fakeHost() {
         state: box('idle'),
         transcript: box(items),
         notice: box(null),
-        prompt: async (text) => host.prompts.push([id, text]),
+        prompt: async (text) => {
+          host.prompts.push([id, text]);
+          return host.onPrompt?.(text, handle);
+        },
         cancel() {},
         respond() {},
       };
@@ -201,4 +204,94 @@ test('auto-selecting the first published session observes the draft across recon
   host.status.set('connected');
   await tick();
   assert.deepEqual(textOf(shown), ['after reconnect']);
+});
+
+// The agent takes a mid-turn message only at its next step. Until then the
+// message waits in the outbox, below everything the agent has streamed.
+test('a sent message waits in the outbox until the agent takes it', async () => {
+  const { host, chats } = setup({ live: ['a'] });
+  const taken = new Map();
+  host.onPrompt = (text, handle) => {
+    const step = later();
+    taken.set(text, () => {
+      handle.transcript.update((items) => [
+        ...items,
+        { sessionUpdate: 'user_message', messageId: text, content: [{ type: 'text', text }] },
+      ]);
+      step.resolve({ messageId: text });
+    });
+    return step.promise;
+  };
+  await chats.start();
+  const session = chats.get('a');
+  session.open();
+  await tick();
+  let cleared = 0;
+  session.submit('one', {}, () => cleared++);
+  session.submit('two', {}, () => cleared++);
+  await tick();
+  const outbox = () => get(session.outbox).map((m) => [m.text, m.error ?? null]);
+  assert.equal(cleared, 2);
+  assert.deepEqual(outbox(), [['one', null], ['two', null]]);
+  assert.deepEqual(textOf(session), ['live']);
+  taken.get('one')();
+  await tick();
+  assert.deepEqual(outbox(), [['two', null]]);
+  assert.deepEqual(textOf(session), ['live', 'one']);
+  taken.get('two')();
+  await tick();
+  assert.deepEqual(outbox(), []);
+  assert.deepEqual(textOf(session), ['live', 'one', 'two']);
+  chats.close();
+});
+
+test('a message the agent refuses stays in the outbox to retry or edit', async () => {
+  const { host, chats } = setup({ live: ['a'] });
+  let refuse = true;
+  host.onPrompt = async () => {
+    if (refuse) throw new Error('offline');
+  };
+  await chats.start();
+  const session = chats.get('a');
+  session.open();
+  await tick();
+  session.submit('one', {});
+  session.submit('two', {});
+  await tick();
+  const outbox = () => get(session.outbox).map((m) => [m.text, m.error ?? null]);
+  assert.deepEqual(outbox(), [['one', 'offline'], ['two', 'offline']]);
+  refuse = false;
+  const [first, second] = get(session.outbox);
+  await session.retry(first.key);
+  assert.deepEqual(outbox(), [['two', 'offline']]);
+  assert.equal(session.edit(second.key), 'two');
+  assert.deepEqual(outbox(), []);
+  assert.deepEqual(host.prompts.map(([, text]) => text), ['one', 'two', 'one']);
+  chats.close();
+});
+
+// ACP v2 lets an agent answer the prompt at the end of the turn. The
+// message's user_message already shows that the agent took it.
+test('a message leaves the outbox when its user_message arrives', async () => {
+  const { host, chats } = setup({ live: ['a'] });
+  const turn = later();
+  host.onPrompt = (text, handle) => {
+    handle.transcript.update((items) => [
+      ...items,
+      { sessionUpdate: 'user_message', messageId: 'u1', content: [{ type: 'text', text }] },
+    ]);
+    return turn.promise;
+  };
+  await chats.start();
+  const session = chats.get('a');
+  session.open();
+  await tick();
+  session.submit('one', {});
+  await tick();
+  assert.deepEqual(get(session.outbox), []);
+  assert.deepEqual(textOf(session), ['live', 'one']);
+  turn.reject(new Error('connection closed'));
+  await tick();
+  assert.deepEqual(get(session.outbox), []);
+  chats.close();
 });

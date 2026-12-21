@@ -33,6 +33,7 @@ export function createAcpBackend({ local, getToken, getEncKey, onNavigate }) {
   const title = writable('');
   const hasMore = writable(false);
   const sendPending = writable(false);
+  const outbox = writable([]);
   const agents = writable([]);
 
   const configOptions = writable([]);
@@ -78,6 +79,7 @@ export function createAcpBackend({ local, getToken, getEncKey, onNavigate }) {
       session.title.subscribe(title.set),
       session.hasMore.subscribe(hasMore.set),
       session.busy.subscribe(sendPending.set),
+      session.outbox.subscribe(outbox.set),
     ];
     session.open();
     return session;
@@ -115,6 +117,10 @@ export function createAcpBackend({ local, getToken, getEncKey, onNavigate }) {
     },
     hostCwd: chats.cwd,
     sendPending,
+    // Sent messages the agent has not taken yet (see session.js).
+    outbox,
+    retryOutbox: (key) => shown?.retry(key),
+    editOutbox: (key) => shown?.edit(key),
     refresh: chats.refresh,
     // File and Git reads outside a session use the workspace itself.
     workspaceId: 'workspace',
