@@ -4,7 +4,10 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { inside } from './workspace.js';
 import { isSavedItem } from '../shared/acp/codex-history.js';
+import { openCodePaths } from '../adapters/opencode.js';
+import { openCodePage, openCodeRecords } from './opencode-history.js';
 
+const openCodeId = /^ses_[a-zA-Z0-9_-]+$/;
 const sessionIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function stripThinking(lines) {
@@ -29,10 +32,12 @@ export function createHistory({
   loadNames = () => ({}),
   stateFor = () => null,
   claudeDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'),
+  openCodeDb = openCodePaths().db,
   codexDir = process.env.CODEX_HOME || join(homedir(), '.codex'),
 } = {}) {
   const projects = join(claudeDir, 'projects');
   const cache = new Map();
+  let lastOpenCodeError;
 
   function entries(dir) {
     try {
@@ -138,7 +143,20 @@ export function createHistory({
   }
 
   function* records(wanted) {
-    for (const record of [...claudeRecords(wanted), ...codexRecords(wanted)]) {
+    const files = wanted && openCodeId.test(wanted) ? [] : [...claudeRecords(wanted), ...codexRecords(wanted)];
+    // An unreadable optional database must not hide the other agents' chats.
+    let sessions = [];
+    if (!wanted || openCodeId.test(wanted)) {
+      try {
+        sessions = openCodeRecords(openCodeDb, wanted);
+        lastOpenCodeError = undefined;
+      } catch (error) {
+        if (wanted) throw error;
+        if (lastOpenCodeError !== error.message) console.warn('OpenCode history unavailable:', error.message);
+        lastOpenCodeError = error.message;
+      }
+    }
+    for (const record of [...files, ...sessions]) {
       try {
         if (root && (!record.cwd || !inside(root, realpathSync(record.cwd)))) continue;
       } catch {
@@ -149,7 +167,7 @@ export function createHistory({
   }
 
   function find(id) {
-    if (typeof id !== 'string' || !sessionIdPattern.test(id)) return null;
+    if (typeof id !== 'string' || (!sessionIdPattern.test(id) && !openCodeId.test(id))) return null;
     return records(id).next().value ?? null;
   }
 
@@ -169,6 +187,7 @@ export function createHistory({
   function page({ sessionId, limit, offset }) {
     const record = find(sessionId);
     if (!record) return null;
+    if (record.agentId === 'opencode') return openCodePage(openCodeDb, record, offset, limit);
     let raw = readFileSync(record.file, 'utf8').split('\n').filter(Boolean);
     // A Codex file is mostly model context; send only the finished items.
     if (record.codex) raw = raw.filter((line) => {

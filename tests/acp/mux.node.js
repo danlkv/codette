@@ -418,3 +418,26 @@ test('host defaults fill only the config options a device leaves unset', async (
     undefined,
   ]);
 });
+
+test('agents with post-creation options receive the host model before the first prompt', async t => {
+  const options = value => [{
+    configId: 'model', name: 'Model', category: 'model', type: 'select', currentValue: value,
+    options: ['default', 'chosen'].map(value => ({ name: value, value })),
+  }];
+  let selected;
+  const upstream = agent()
+    .onRequest('initialize', () => ({ ...initialize, capabilities: { session: {} } }))
+    .onRequest('session/new', () => ({ sessionId: 's', configOptions: options('default') }))
+    .onRequest('session/set_config_option', ({ params }) => {
+      selected = params.value;
+      return { configOptions: options(selected) };
+    });
+  const mux = new AcpMultiplexer(upstream, { cwd });
+  t.after(() => mux.close());
+  await mux.start();
+  const device = mux.device({ configDefaults: { model: 'chosen' } });
+  const client = await new CodetteClient(device, { cwd }).start();
+  const session = await client.create();
+  assert.equal(selected, 'chosen');
+  assert.equal(session.configOptions.get()[0].currentValue, 'chosen');
+});

@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createHistory } from '../host/history.js';
-import { codexTranscript } from '../shared/acp/codex-history.js';
+import { savedTranscript } from '../shared/acp/saved.js';
 
 const LIMIT = 200; // saved lines to read
 
 const textOf = (content) => content.map((c) => c.text ?? '').join('');
 
-// The latest saved messages of a Claude or Codex session, keyed by the IDs the live
+// The latest saved messages of a session, keyed by the IDs the live
 // stream uses ('msg:' + message id or uuid, 'tool:' + tool use id). A terminal
 // that joins prints them, since joining delivers only later updates.
 export function savedMessages(sessionId) {
   const page = createHistory().page({ sessionId, limit: LIMIT });
   const out = new Map();
-  const codex = codexTranscript(page?.lines ?? []);
-  for (const item of codex) {
+  const items = savedTranscript(page?.lines ?? []);
+  for (const item of items ?? []) {
     if (item.toolCallId != null) out.set('tool:' + item.toolCallId, { kind: 'tool', text: item.title });
     else out.set('msg:' + item.messageId, { kind: item.sessionUpdate === 'user_message' ? 'user' : 'agent', text: textOf(item.content) });
   }
-  if (codex.length) return [...out];
+  if (items) return [...out];
   for (const line of page?.lines ?? []) {
     let ev;
     try {

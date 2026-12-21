@@ -99,7 +99,7 @@ Options:
   --web                 Serve the browser on 127.0.0.1
   --port <number>       Web port (default 3000, 0 selects a free port)
   --socket <name>       Name the local socket (default: current workspace)
-  --agent <name>        ACP chat agent: claude (default), codex or demo
+  --agent <name>        ACP chat agent: claude (default), codex, opencode or demo
   --model <name>        Default model for new sessions of that agent (e.g. opus)
   -s, --server <url>    Server WebSocket URL
   -u, --username <name> Username shown in chat

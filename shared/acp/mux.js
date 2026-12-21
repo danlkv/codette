@@ -233,6 +233,24 @@ export class AcpMultiplexer {
       );
       const id = request.sessionId ?? result.sessionId;
       if (this.#sessions.has(id)) throw new Error('Agent reused an active session ID');
+      // Some agents (OpenCode v2 preview) only expose settings once a
+      // session exists and ignore configOptions on session/new. Apply host
+      // defaults before a device can submit its first prompt.
+      if (!request.sessionId && !this.#capabilities.options && request.configOptions?.length) {
+        try {
+          for (const option of request.configOptions) {
+            const current = result.configOptions?.find(o => o.configId === option.configId);
+            if (!current || current.currentValue === option.value) continue;
+            const changed = await this.#adapter.agent.request('session/set_config_option', {
+              sessionId: id, ...option,
+            });
+            if (changed.configOptions) result.configOptions = changed.configOptions;
+          }
+        } catch (error) {
+          await this.#adapter.agent.request('session/close', { sessionId: id }).catch(() => {});
+          throw error;
+        }
+      }
       const session = {
         cwd: request.cwd,
         ts: Date.now(),

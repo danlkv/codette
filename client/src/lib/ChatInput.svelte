@@ -4,7 +4,7 @@
 <script>
   import { slashRegistry, modelRegistry } from '../store.js';
   import { CODETTE_COMMANDS, SDK_MAPPED, modelArgs } from './commands.js';
-  let { agentId = 'claude', disabled = false, placeholder = 'Message Claude…', sendLabel = 'send', onSend, header, value = $bindable('') } = $props();
+  let { agentId = 'claude', restoring = false, disabled = false, placeholder = 'Message Claude…', sendLabel = 'send', onSend, header, value = $bindable('') } = $props();
 
   let el = $state();
 
@@ -99,7 +99,7 @@
     <textarea
       bind:this={el} bind:value
       onkeydown={keydown} oninput={() => { dismissed = false; resize(); }}
-      {placeholder} rows="1"
+      {placeholder} readonly={restoring} rows="1"
     ></textarea>
     <button onclick={send} disabled={!value.trim() || disabled}>{sendLabel}</button>
   </div>

@@ -431,3 +431,48 @@ test(
     await expect(model).toHaveValue(selected);
   },
 );
+
+for (const remote of [false, true])
+  test((remote ? 'Relay' : 'Local') + ' — OpenCode shell permissions, terminal join and saved history', {
+    skip: !process.env.CODETTE_OPENCODE_BIN, timeout: 60000,
+  }, async t => {
+    const { openCodeModel } = await import('./adapters/opencode-model.js');
+    const { page, visit, chat, restartLocal } = await workspace(t, remote ? 'claude' : 'opencode',
+      home => openCodeModel(t, home, process.env.CODETTE_OPENCODE_BIN), remote);
+    await visit(page);
+    if (remote) {
+      await openOptions(page);
+      await page.getByRole('combobox', { name: 'Agent', exact: true }).selectOption('opencode');
+    }
+    const input = page.locator('textarea');
+    await input.fill('Print a marker');
+    await input.press('Enter');
+    await page.getByRole('button', { name: 'Allow once' }).click({ timeout: 15000 });
+    const reply = page.locator('.assistant .prose').filter({ hasText: 'OpenCode test reply' });
+    await expect(reply).toHaveCount(1, { timeout: 12000 });
+    await expect(page.locator('.assistant .label')).toContainText('OpenCode');
+    const id = await page.locator('.session-row.active button.session').getAttribute('title');
+    const card = page.locator('.tool').filter({ hasText: 'Print marker' });
+    await card.locator('.header').click();
+    await expect(card.locator('.result')).toHaveText('oc_marker');
+    await expect(card).toContainText('Exit code 0');
+    const terminal = chat('--agent', 'opencode', '--session', id);
+    await terminal.wait('OpenCode test reply');
+    await terminal.quit();
+    await page.reload();
+    await expect(reply).toHaveCount(1);
+    await expect(card).toHaveCount(1);
+    if (!remote) {
+      await restartLocal();
+      await page.locator('button.session[title="' + id + '"]').click();
+    }
+    await expect(reply).toHaveCount(1);
+    await card.locator('.header').click();
+    await expect(card.locator('.result')).toHaveText('oc_marker');
+    await expect(card).toContainText('Exit code 0');
+    await input.fill('Continue');
+    await input.press('Enter');
+    await expect(reply).toHaveCount(2, { timeout: 15000 });
+    await expect(page.locator('.user-text')).toHaveText(['Print a marker', 'Continue']);
+    await expect(page.locator('.session-row.active button.session')).toHaveAttribute('title', id);
+  });

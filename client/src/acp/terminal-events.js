@@ -67,13 +67,15 @@ export function terminalEvents(stream) {
   };
 }
 
-// Both pinned adapters use one terminal reference per shell call. Join by
+// Claude and Codex use one terminal reference per shell call. Join by
 // reference, never by name or by assuming toolCallId equals terminalId.
 export function shellFields(item, terminals) {
   const ref = item.content?.find(block => block.type === 'terminal');
   if (item.kind !== 'execute' && !ref) return {};
   const term = terminals?.get(ref?.terminalId);
-  const exit = term?.exitStatus ?? item.exitStatus;
+  // OpenCode sends inline text and an exit code in tool metadata.
+  const code = item.rawOutput?.metadata?.exit;
+  const exit = term?.exitStatus ?? item.exitStatus ?? (Number.isInteger(code) ? { exitCode: code } : undefined);
   const command = item.rawInput?.command ?? term?.command ?? item.title;
   return {
     shell: { command, cwd: term?.cwd ?? item.rawInput?.cwd, exit, cancelled: item.status === 'cancelled' },

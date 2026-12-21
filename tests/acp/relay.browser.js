@@ -82,7 +82,19 @@ test(
     await expect(local.getByText('Echo: private message after reconnect')).toBeVisible();
     // After a reload the laptop rejoins; the demo agent keeps no saved
     // history, so only later messages appear.
-    await laptop.reload();
+    // A slow first list used to let a keystroke land in the new-chat
+    // draft before the URL's session was restored.
+    const list = Promise.withResolvers();
+    await laptop.route('**/api/sessions', async route => {
+      await list.promise;
+      await route.continue();
+    }, { times: 1 });
+    try {
+      await laptop.reload();
+      await expect(laptop.locator('textarea')).toHaveAttribute('readonly', '');
+    } finally {
+      list.resolve();
+    }
     await submit(laptop, 'private message after reload');
     await expect(laptop.getByText('Echo: private message after reload')).toBeVisible();
     await cli.quit();

@@ -7,6 +7,7 @@ import { createIndex } from './dashboard/index.js';
 import { createHarnessStatus } from './dashboard/status.js';
 import { serveSocket } from './socket.js';
 import { createWorkspace, inside } from './workspace.js';
+import { hasOpenCode } from '../adapters/opencode.js';
 import { createHistory } from './history.js';
 
 // Keep the token out of request URLs. Browsers send a bearer header for HTTP
@@ -48,8 +49,11 @@ async function route(stream, fallback) {
 
 export async function startLocalServices(options, loadNames, saveName, account) {
   const { local, socket, agent = 'claude', web, port = '3000', permissionMode, model } = options;
-  const agents = agent === 'demo' ? ['demo'] : agent === 'codex' ? ['codex', 'claude'] : ['claude', 'codex'];
-  if (!agents.includes(agent)) throw new Error('Choose --agent claude, codex or demo');
+  const available = ['claude', 'codex'];
+  if (hasOpenCode()) available.push('opencode');
+  else if (agent === 'opencode') throw new Error('Run adapters/install-opencode.sh to install OpenCode ACP v2');
+  if (agent !== 'demo' && !available.includes(agent)) throw new Error('Unknown agent: ' + agent);
+  const agents = agent === 'demo' ? ['demo'] : [agent, ...available.filter(id => id !== agent)];
   if (!/^\d+$/.test(port) || Number(port) > 65535) throw new Error('Expected --port between 0 and 65535');
   const cwd = realpathSync(process.cwd());
   const unrestricted = !!options['no-dir-privacy'];

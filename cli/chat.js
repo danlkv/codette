@@ -184,7 +184,7 @@ export async function runChat(args, { embedded = false } = {}) {
   if (values.help)
     return console.log(
       embedded
-        ? 'npm run cli -- [--agent claude|codex|demo] [--cwd DIR] [--mux local|unix:NAME]'
+        ? 'npm run cli -- [--agent claude|codex|opencode|demo] [--cwd DIR] [--mux local|unix:NAME]'
         : 'Usage: codette chat [--socket NAME] [--agent NAME] [--session ID]\nJoin the host in this workspace or a named socket.\nWith several live sessions, choose one with --session.',
     );
   if (embedded && values.socket === undefined) values.mux ??= process.env.CODETTE_MUX ?? 'local';

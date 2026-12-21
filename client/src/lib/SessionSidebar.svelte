@@ -178,7 +178,7 @@
                   <button class="menu-btn" onclick={(e) => interrupt(e, s.id)}>⊘ interrupt</button>
                   <button class="menu-btn warn" onclick={(e) => stop(e, s.id)}>■ stop</button>
                 {/if}
-                {#if !s.agentState && s.saved !== false}
+                {#if !s.agentState && s.saved !== false && s.agentId !== 'opencode'}
                   <button class="menu-btn danger" class:confirming={confirmingId === s.id}
                     onclick={(e) => tryDelete(e, s.id)}
                   >{confirmingId === s.id ? 'confirm?' : '× delete'}</button>

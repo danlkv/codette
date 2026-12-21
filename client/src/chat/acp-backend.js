@@ -16,7 +16,7 @@ import { fetchSessions, fetchHistory } from '../utils/api.js';
 import { connectToHost } from '../acp/host-connection.js';
 import { createChats } from '../acp/chats.js';
 
-const names = { claude: 'Claude', codex: 'Codex', demo: 'Demo' };
+const names = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode', demo: 'Demo' };
 
 // Connects ChatLayout to the host's chats. The page observes one
 // Session at a time; selecting another only changes what it observes.

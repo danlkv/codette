@@ -49,12 +49,49 @@ permission choices. Changing the model updates every device in that chat.
 You can also use `/model <value>`. Choose the agent before the first message.
 
 **Interrupt** cancels a turn. **Stop** closes the running session for everyone.
-Saved history comes from Claude’s project files and Codex’s session files;
-dashboard activity comes from Claude’s project files only. Sign in to the selected
+Saved history comes from Claude project files, Codex session files and the optional
+OpenCode database. Dashboard activity comes from Claude project files only. Sign in to the selected
 agent on the host before sending prompts.
 
 Omit `--local` to serve the local view alongside a registered relay connection.
 The local token only works on the loopback listener.
+
+## OpenCode ACP v2 preview
+
+Run these commands from a built Codette checkout on the host. The optional
+installer uses Bash, curl, tar, npm and Node 22.13 or newer. It downloads and
+checksums [OpenCode PR #56849](https://github.com/anomalyco/opencode/pull/56849)
+at commit `8fa7bd6a69108f64a7089dd9d7c36533d61fe4fe` and installs Bun 1.4.2
+and the locked CLI dependencies under your user data directory. This is an
+unmerged preview. It leaves the system OpenCode executable in place.
+
+```bash
+./adapters/install-opencode.sh
+oc="${XDG_DATA_HOME:-$HOME/.local/share}/codette-agents/opencode-acp-v2/current/opencode"
+"$oc" auth login --standalone
+```
+
+Start or restart Codette in your project. The host detects the installed launcher
+at startup and offers **OpenCode** in the agent selector. To use it by default,
+run `codette --local --web --agent opencode`. In another terminal in the same
+directory, run `codette chat --agent opencode` to join. Model, effort and mode
+choices arrive when the session starts. For the first prompt you can pass
+`--model provider/model` to the host.
+
+The preview uses a separate SQLite database at
+`${XDG_DATA_HOME:-$HOME/.local/share}/codette-agents/opencode.db`.
+The host reads it directly for history, including after a restart. Existing
+sessions from other installations are not automatically imported by Codette.
+Manage deletion in OpenCode. The dashboard remains Claude-only.
+
+For a custom install, set `CODETTE_OPENCODE_BIN` to the absolute path of the
+ACP v2 launcher. To move the preview database, set `CODETTE_OPENCODE_DB` to
+the same absolute path for the launcher, host and terminal clients. OpenCode
+itself can migrate databases, so use a separate database for this preview.
+
+To run the Chromium integration test with a scripted provider and isolated home,
+install the normal test dependencies and run
+`CODETTE_OPENCODE_BIN="$oc" npm run test:handoff`.
 
 ## Remote ACP preview
 

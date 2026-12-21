@@ -34,6 +34,8 @@
           <option value={model.value}>{model.displayName ?? model.value}</option>
         {/each}
       </select>
+    {:else if agentId === 'opencode' && !controls.length}
+      <span>Model settings available after the first message</span>
     {:else if !controls.length}
       <button onclick={load} disabled={loading}>{loading ? 'Loading…' : (draft && values.model) || 'Model ▾'}</button>
     {:else}

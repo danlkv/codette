@@ -4,30 +4,18 @@ import { get, writable } from 'svelte/store';
 import { createParser } from '../lib/parser.js';
 import { extractFilesFromLines, extractLiveFiles } from '../chat/files.js';
 import { toChatMessages, mergeById, requestKey, formQuestions, formContent } from './transcript.js';
-import { codexTranscript, isSavedItem } from '../../../shared/acp/codex-history.js';
+import { savedTranscript } from '../../../shared/acp/saved.js';
 
 const LOAD_LIMIT = 200;
 const BATCH_SIZE = 400;
 
-const isCodex = (line) => {
-  try {
-    return isSavedItem(JSON.parse(line));
-  } catch {
-    return false;
-  }
-};
-
-// Saved Codex items render like live ones; the live ID doubles as `key`.
-function parseCodex(lines) {
-  const messages = toChatMessages(codexTranscript(lines)).map((m) => ({ ...m, key: m.id }));
-  const title = messages.find((m) => m.role === 'user')?.text.slice(0, 80) ?? '';
-  return { title, messages, lines, usage: null };
-}
-
-// Turns saved Claude or Codex JSONL lines into chat messages without touching
-// the page's stores.
 function parseSaved(id, lines) {
-  if (lines.some(isCodex)) return parseCodex(lines);
+  const items = savedTranscript(lines);
+  if (items) {
+    const messages = toChatMessages(items).map(m => ({ ...m, key: m.id }));
+    const title = messages.find(m => m.role === 'user')?.text.slice(0, 80) ?? '';
+    return { title, messages, lines, usage: null };
+  }
   const lastCost = writable(null),
     lastContextUsage = writable(null);
   const parser = createParser({

@@ -133,8 +133,11 @@
   let currentAgentActive = $derived(!!currentAgentState);
   let ctxBarOpen = $state(false);
   let optionsOpen = $state(false); // agent and model choices, opened from the model name in the drawer
-  let inputDisabled = $derived(!$wsOk);
-  let inputPlaceholder = $derived(draft
+  // ACP restores the selected session from the first list. Until then the
+  // composer points at the draft for a new chat, which is about to change.
+  let restoring = $derived((isLocal || remoteAcp) && !$agents.length);
+  let inputDisabled = $derived(!$wsOk || restoring);
+  let inputPlaceholder = $derived(restoring ? 'Loading chats…' : draft
     ? 'Type your first message to start the session…'
     : !$wsOk ? 'Connecting…'
     : $hostStatus !== 'connected' ? 'Waiting for host…'
@@ -474,6 +477,7 @@
         </div>
         <ChatInput
           agentId={activeAgentId}
+          {restoring}
           disabled={inputDisabled || $sendPending}
           bind:value={() => drafts[draftKey] ?? '', v => drafts[draftKey] = v}
           placeholder={inputPlaceholder}
